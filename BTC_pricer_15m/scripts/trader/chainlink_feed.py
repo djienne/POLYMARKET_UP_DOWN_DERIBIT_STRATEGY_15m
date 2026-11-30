@@ -152,6 +152,11 @@ class ChainlinkPriceFeed:
         with self._lock:
             return dict(self._twap_buffer[-1]) if self._twap_buffer else None
 
+    def get_twaps_after(self, ts_ms: int) -> list[dict]:
+        """Buffered 60s observations newer than ``ts_ms``, oldest first (includes reconnect backfill)."""
+        with self._lock:
+            return [dict(o) for o in self._twap_buffer if o["source_timestamp_ms"] > ts_ms]
+
     def _buffer_twap(self, point: dict, window_seconds) -> bool:
         if window_seconds != 60:
             return False

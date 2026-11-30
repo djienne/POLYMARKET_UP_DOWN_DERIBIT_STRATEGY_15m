@@ -201,18 +201,18 @@ class SpotDaemon:
         log.info("spot tick #%d: $%.2f [%s]", tick.sequence, tick.price, tick.source)
 
     def _publish_twap(self) -> None:
-        observation = self._chainlink.get_latest_twap()
-        if observation is None or observation["source_timestamp_ms"] <= self._last_twap_timestamp:
-            return
-        self._publisher.publish_twap(observation)
-        # Preserve source observations for payoff/model comparisons. One
-        # compact daily file, with no credential or wallet information.
-        day = datetime.fromtimestamp(observation["source_timestamp_ms"] / 1000.0, timezone.utc).strftime("%Y-%m-%d")
-        path = self.config.health_path.parent / "oracle" / f"chainlink_twap_60s_{day}.jsonl"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(observation, separators=(",", ":")) + "\n")
-        self._last_twap_timestamp = observation["source_timestamp_ms"]
+        # Every new observation, not only the latest: a burst or a reconnect snapshot
+        # otherwise loses the window-start point that calc locks as the barrier.
+        for observation in self._chainlink.get_twaps_after(self._last_twap_timestamp):
+            self._publisher.publish_twap(observation)
+            # Preserve source observations for payoff/model comparisons. One
+            # compact daily file, with no credential or wallet information.
+            day = datetime.fromtimestamp(observation["source_timestamp_ms"] / 1000.0, timezone.utc).strftime("%Y-%m-%d")
+            path = self.config.health_path.parent / "oracle" / f"chainlink_twap_60s_{day}.jsonl"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(observation, separators=(",", ":")) + "\n")
+            self._last_twap_timestamp = observation["source_timestamp_ms"]
 
     @staticmethod
     def _timestamps_for_source(source: str, details: dict) -> tuple[Optional[int], Optional[int]]:

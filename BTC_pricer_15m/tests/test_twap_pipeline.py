@@ -37,7 +37,7 @@ def modern_feed(tmp_path, monkeypatch):
     feed._local_signal_params = [{"instance_id": 0, "alpha_up": 1.0, "alpha_down": 1.0,
         "floor_up": 0.45, "floor_down": 0.45, "max_entry_price": 0.95}]
     context = MarketContext("twap-market", 80_000, (now+timedelta(seconds=500)).isoformat(),
-                            barrier_source="polymarket", contract_metadata=contract.to_dict())
+                            barrier_source="chainlink_twap", contract_metadata=contract.to_dict())
     event = CalibrationEvent.from_parts(source="calc", context=context, ready_at=now,
         model_data={"prob_above": 0.9, "prob_below": 0.1, "spot_price": 80_100,
             "payoff_kind": TWAP_PAYOFF, "averaging_window_seconds": 60,
@@ -222,6 +222,15 @@ def test_oracle_average_preserves_precision_and_cannot_overwrite_spot(tmp_path):
     assert len(published) == 1
     records = list((tmp_path/"oracle").glob("*.jsonl"))
     assert len(records) == 1 and json.loads(records[0].read_text())["value"] == "80000.123456789012345678"
+    # A reconnect snapshot backfills several seconds at once; every one reaches Redis and
+    # the archive (only the newest did before, losing window-start barrier points).
+    snapshot = {"v": 1, "channel": "price.crypto.twap", "snapshot": True, "payload": {"source": "chainlink",
+        "symbol": "btcusd", "window_seconds": 60, "data": [
+            {"timestamp": 1788594300000 + k * 1000, "value": 80_000.0 + k} for k in range(4)]}}
+    feed._process_message(json.dumps(snapshot))
+    daemon._publish_twap()
+    assert [o["source_timestamp_ms"] for o in published] == [1788594300000 + k * 1000 for k in range(4)]
+    assert len(records[0].read_text().splitlines()) == 4
 
 
 def test_single_settlement_cannot_fall_back_to_an_instant_price(tmp_path, monkeypatch):
@@ -316,18 +325,29 @@ def test_tick_spot_source_is_the_one_that_priced_the_probability(tmp_path, monke
     assert not live_entry_spot_not_chainlink(SimpleNamespace(require_chainlink_spot_for_entry=False), tick)
 
 
-def test_twap_threshold_cannot_fall_back_to_an_instant_oracle_point(monkeypatch):
+def test_twap_threshold_is_the_exact_twap_at_window_start_with_no_fallback(monkeypatch):
     import scripts.trader.calc_daemon as module
-    now = datetime.now(timezone.utc)
+    from scripts.trader.spot_ipc import RedisSpotCache
+    start = datetime(2026, 11, 30, 17, 0, tzinfo=timezone.utc)
+    start_ms = int(start.timestamp() * 1000)
     contract = parse_market_contract(gamma_market())
-    data = {"market_id": "market", "window_start_utc": now-timedelta(seconds=35),
-            "end_date_utc": now+timedelta(seconds=865), "contract_metadata": contract.to_dict()}
+    data = {"market_id": "market", "window_start_utc": start,
+            "end_date_utc": start+timedelta(seconds=900), "contract_metadata": contract.to_dict()}
     monkeypatch.setattr(module, "find_active_15m_market", lambda: {"exists": True})
     monkeypatch.setattr(module, "extract_market_data", lambda event: data)
-    chainlink = SimpleNamespace(is_healthy=True, get_first_at_or_after=lambda *args, **kwargs: pytest.fail("instant threshold fallback"))
-    pm = SimpleNamespace(ptb_for_window=lambda *args: None)
-    assert module._resolve_active_market_context(chainlink=chainlink, polymarket=pm,
-        locked_barriers={"market": (80_000, "chainlink", 0.0)}) is None
+    monkeypatch.setattr(module, "get_binance_price_at", lambda _ts: 58_900.0)
+    rows = [(b"1", {b"payload": json.dumps({"source_timestamp_ms": start_ms + k, "value": v})})
+            for k, v in ((-1000, "58889.1"), (1000, "58891.3"))]  # neighbours only
+    cache = RedisSpotCache.__new__(RedisSpotCache)
+    cache._client = SimpleNamespace(xrange=lambda *args, **kwargs: rows)
+    cache.get_first_at_or_after = lambda *args, **kwargs: pytest.fail("instant threshold fallback")
+    pm = SimpleNamespace(ptb_for_window=lambda *args: pytest.fail("openPrice is not the TWAP priceToBeat"))
+    locked = {"market": (80_000, "polymarket", 0.0)}  # an openPrice lock is recaptured, not reused
+    assert module._resolve_active_market_context(chainlink=cache, polymarket=pm, locked_barriers=locked) is None
+    rows.append((b"2", {b"payload": json.dumps({"source_timestamp_ms": start_ms, "value": "58890.2226682325"})}))
+    context = module._resolve_active_market_context(chainlink=cache, polymarket=pm, locked_barriers=locked)
+    assert (context.barrier, context.barrier_source) == (58890.2226682325, "chainlink_twap")
+    assert locked["market"] == (58890.2226682325, "chainlink_twap", 0.0)
 
 
 def test_same_price_post_fit_refresh_keeps_new_source_timestamp(tmp_path, monkeypatch):
@@ -335,7 +355,7 @@ def test_same_price_post_fit_refresh_keeps_new_source_timestamp(tmp_path, monkey
     from scripts.trader.spot_ipc import SpotTick
     from tests.test_calc_daemon import _setup_daemon_with_mocked_io
     daemon, context = _setup_daemon_with_mocked_io(tmp_path)
-    context = replace(context, barrier_source="polymarket", contract_metadata=parse_market_contract(gamma_market()).to_dict())
+    context = replace(context, barrier_source="chainlink_twap", contract_metadata=parse_market_contract(gamma_market()).to_dict())
     now = datetime.now(timezone.utc)
     ticks = [SpotTick.create(price=80_000, source="polymarket_rtds", sequence=1,
                             source_timestamp_ms=int(now.timestamp()*1000)-1500),
@@ -366,7 +386,7 @@ def test_twap_producer_waits_for_usable_source_observation(tmp_path, monkeypatch
     from scripts.trader.spot_ipc import SpotTick
     from tests.test_calc_daemon import _setup_daemon_with_mocked_io
     daemon, context = _setup_daemon_with_mocked_io(tmp_path)
-    context = replace(context, barrier_source="polymarket", contract_metadata=parse_market_contract(gamma_market()).to_dict())
+    context = replace(context, barrier_source="chainlink_twap", contract_metadata=parse_market_contract(gamma_market()).to_dict())
     now = datetime.now(timezone.utc)
     old = SpotTick.create(price=80_000, source="polymarket_rtds", sequence=1,
                          source_timestamp_ms=int(now.timestamp()*1000)-1700)

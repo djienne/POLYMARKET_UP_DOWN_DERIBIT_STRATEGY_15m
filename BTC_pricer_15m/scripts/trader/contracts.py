@@ -294,7 +294,7 @@ def entry_inputs_valid(tick, now: Optional[datetime] = None) -> tuple[bool, str]
         return True, ""
     if getattr(tick, "payoff_kind", "unknown") not in (TWAP_PAYOFF, "terminal_spot"):
         return False, "unsupported_payoff"
-    if getattr(tick, "payoff_kind", "unknown") == TWAP_PAYOFF and getattr(tick, "barrier_source", "") != "polymarket":
+    if getattr(tick, "payoff_kind", "unknown") == TWAP_PAYOFF and getattr(tick, "barrier_source", "") != "chainlink_twap":
         return False, "unconfirmed_market_threshold"
     if not fee_schedule_valid(getattr(tick, "fee_schedule", None)):
         return False, "unsupported_fee_schedule"

@@ -25,6 +25,7 @@ DEFAULT_LATEST_KEY = "market:spot:btc_usd:latest"
 DEFAULT_STREAM = "market.spot.btc_usd"
 DEFAULT_CHANNEL = "market.spot.btc_usd"
 DEFAULT_MAX_AGE_SECONDS = 10.0
+TWAP_STREAM = "market.twap.btc_usd.60s"  # Chainlink 60 s TWAP observations (also the PUBLISH channel)
 
 
 def _now_ms() -> int:
@@ -180,8 +181,8 @@ class RedisSpotPublisher:
         payload = json.dumps(observation, separators=(",", ":"), sort_keys=True)
         pipe = self._client.pipeline(transaction=False)
         pipe.set("market:twap:btc_usd:60s:latest", payload)
-        pipe.xadd("market.twap.btc_usd.60s", {"payload": payload}, maxlen=self.maxlen, approximate=True)
-        pipe.publish("market.twap.btc_usd.60s", payload)
+        pipe.xadd(TWAP_STREAM, {"payload": payload}, maxlen=self.maxlen, approximate=True)
+        pipe.publish(TWAP_STREAM, payload)
         pipe.execute()
 
     def close(self) -> None:
@@ -260,6 +261,27 @@ class RedisSpotCache:
         if best_tick is None:
             return None, None
         return float(best_tick.price), (best_tick.source_timestamp_ms - target_ms) / 1000.0
+
+    def twap_at(self, target_ms: int) -> Optional[float]:
+        """Chainlink 60 s TWAP observed at exactly ``target_ms``, else None.
+
+        Polymarket's priceToBeat is this exact observation at the window start
+        (261/261 checked); a neighbouring second is not a substitute. Entries are
+        stream IDs (receive time), so search a margin around the source time.
+        """
+        try:
+            rows = self._client.xrange(TWAP_STREAM, min=str(target_ms - 30_000), max=str(target_ms + 180_000))
+        except Exception as exc:  # noqa: BLE001
+            log.debug("redis twap history read failed: %s", exc)
+            return None
+        for _message_id, fields in rows:
+            try:
+                obs = json.loads(fields.get(b"payload") or fields.get("payload"))
+                if int(obs["source_timestamp_ms"]) == target_ms:
+                    return float(obs["value"])
+            except (TypeError, ValueError, KeyError):
+                continue
+        return None
 
     def close(self) -> None:
         try:

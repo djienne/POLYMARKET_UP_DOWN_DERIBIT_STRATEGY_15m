@@ -503,8 +503,9 @@ def _resolve_active_market_context(
 ) -> Optional[MarketContext]:
     """Resolve the current active 15-minute market and its barrier.
 
-    Preserve the captured reference per market. TWAP contracts require the
-    published Polymarket PTB; an instantaneous oracle point is not a substitute.
+    Preserve the captured reference per market. TWAP contracts require the exact
+    Chainlink 60 s TWAP at the window start (Polymarket's priceToBeat); neither an
+    instantaneous oracle point nor crypto-price openPrice is a substitute.
     ``status`` distinguishes missing markets from unavailable reference inputs.
     """
 
@@ -542,18 +543,21 @@ def _resolve_active_market_context(
     # cannot substitute an instantaneous oracle point for its published PTB.
     cached = locked_barriers.get(market_id) if locked_barriers is not None else None
     contract = MarketContract.from_dict(data.get("contract_metadata"))
-    if contract.payoff_kind == TWAP_PAYOFF and cached is not None and cached[1] != "polymarket":
+    twap = contract.payoff_kind == TWAP_PAYOFF
+    if twap and cached is not None and cached[1] != "chainlink_twap":
         cached = None
 
     if cached is not None:
         barrier, source, offset_s = cached
+    elif twap:
+        # Polymarket's priceToBeat is exactly the Chainlink 60 s TWAP observed at the
+        # window start (261/261 vs Gamma). crypto-price openPrice is off by ~$15 on
+        # average, so there is no fallback: no exact point, no barrier, no entries.
+        value = chainlink.twap_at(int(start_utc.timestamp() * 1000)) if chainlink is not None else None
+        captured = _validate_captured_barrier(start_utc, value, "chainlink_twap", 0.0, "chainlink_twap") if value else None
     else:
-        captured = _capture_barrier(
-            start_utc,
-            chainlink=None if contract.payoff_kind == TWAP_PAYOFF else chainlink,
-            archive=None if contract.payoff_kind == TWAP_PAYOFF else archive,
-            polymarket=polymarket,
-        )
+        captured = _capture_barrier(start_utc, chainlink=chainlink, archive=archive, polymarket=polymarket)
+    if cached is None:
         if captured is None:
             # Barrier not capturable (chainlink not yet available, or the
             # market was published too late — past POLYMARKET_CAPTURE_MAX_S).
@@ -1252,7 +1256,7 @@ class CalcDaemon:
                 end_ts = 0.0
             rescan_due = (
                 now >= end_ts - 5.0
-                or cached.barrier_source not in ("polymarket", "chainlink")
+                or cached.barrier_source not in ("polymarket", "chainlink", "chainlink_twap")
                 or now - self._cached_context_at
                 >= self.config.market_scan_interval_seconds
             )

@@ -66,7 +66,7 @@ def test_freshness_is_based_on_pricing_and_observation_times_including_endpoints
     now = datetime.now(timezone.utc)
     contract = parse_market_contract(gamma_market())
     tick = SimpleNamespace(contract_supported=True, payoff_kind=TWAP_PAYOFF, fee_schedule=contract.fee_schedule,
-                           barrier_source="polymarket",
+                           barrier_source="chainlink_twap",
                            prob_above=0.0, prob_below=1.0, probability_evaluated_at=now,
                            probability_spot_observed_at=now, probability_max_age_s=2.0)
     assert entry_inputs_valid(tick, now=now) == (True, "")
@@ -75,6 +75,9 @@ def test_freshness_is_based_on_pricing_and_observation_times_including_endpoints
     tick.probability_evaluated_at = now
     tick.probability_spot_observed_at = now - timedelta(seconds=2.01)
     assert entry_inputs_valid(tick, now=now)[1] == "stale_probability_spot"
+    tick.probability_spot_observed_at = now
+    tick.barrier_source = "polymarket"  # crypto-price openPrice is not the TWAP priceToBeat
+    assert entry_inputs_valid(tick, now=now)[1] == "unconfirmed_market_threshold"
 
 
 def test_v5_roundtrip_does_not_relabel_terminal_quantiles_as_twap():

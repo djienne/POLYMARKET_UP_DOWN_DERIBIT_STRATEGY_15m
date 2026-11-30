@@ -53,7 +53,7 @@ def test_recorded_market_through_real_mc_feed_paper_and_resolved_persistence(tmp
     payload.update(payoff_kind=TWAP_PAYOFF, averaging_window_seconds=60, probability_evaluated_at=as_of.isoformat(), smile_forward=spot)
     model_data = parse_terminal_json(payload)
     model_data["probability_spot_observed_at"] = source_at.isoformat()
-    context = MarketContext(historical["market_id"], barrier, end.isoformat(), barrier_source="polymarket",
+    context = MarketContext(historical["market_id"], barrier, end.isoformat(), barrier_source="chainlink_twap",
                            market_start_time_iso=start.isoformat(), contract_metadata=contract.to_dict())
     event = CalibrationEvent.from_parts(source="recorded_market_replay", context=context, ready_at=as_of,
                                         model_data=model_data, terminal_payload=payload)

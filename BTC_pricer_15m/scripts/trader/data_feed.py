@@ -776,7 +776,7 @@ class SharedDataFeed:
                 cb_price, cb_source, cb_offset = captured
                 sanity_ok = True
                 if (
-                    cb_source in ("chainlink", "polymarket")
+                    cb_source in ("chainlink", "polymarket", "chainlink_twap")
                     and getattr(self.config, "binance_sanity_check_enabled", True)
                 ):
                     sanity_ok = self._binance_sanity_passes(cb_price, start_utc)
@@ -1213,7 +1213,7 @@ class SharedDataFeed:
             calibration_seconds=calib_secs,
             market_end_time=end_utc,
             barrier_source=self._barrier_source,
-            barrier_confirmed=self._barrier_source in ("chainlink", "polymarket"),
+            barrier_confirmed=self._barrier_source in ("chainlink", "polymarket", "chainlink_twap"),
             is_new_market=is_new,
             is_expired=is_expired,
             settlement_pending=settlement_pending,

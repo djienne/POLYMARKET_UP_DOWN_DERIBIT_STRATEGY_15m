@@ -210,7 +210,7 @@ def test_submission_window_rechecked_after_signing_and_persistence(tmp_path, mon
     opportunity["tick"] = replace(
         opportunity["tick"], payoff_kind="chainlink_twap_60s",
         contract_supported=True, fee_schedule={"enabled": False},
-        barrier_source="polymarket", barrier_confirmed=True,
+        barrier_source="chainlink_twap", barrier_confirmed=True,
         up_token_id="123", down_token_id="456",
         probability_evaluated_at=base, probability_spot_observed_at=base,
         market_end_time=base + timedelta(seconds=remaining),
@@ -262,7 +262,7 @@ def test_modern_small_fill_remains_a_position_until_authoritative_resolution(tmp
                    fee_schedule={"enabled": False}, contract_metadata=contract,
                    up_token_id="123", down_token_id="456",
                    probability_evaluated_at=now, probability_spot_observed_at=now,
-                   barrier_source="polymarket", barrier_confirmed=True,
+                   barrier_source="chainlink_twap", barrier_confirmed=True,
                    market_end_time=now + timedelta(seconds=600))
     trader.state.current_market = {"market_id": tick.market_id, "reference_price": tick.barrier}
     monkeypatch.setattr(trader, "_record_clob_order_outcome", lambda result: None)
@@ -289,7 +289,7 @@ def test_modern_order_token_is_bound_to_the_verified_tick(tmp_path, requested_to
     opportunity["token_id"] = requested_token
     opportunity["tick"] = replace(
         opportunity["tick"], payoff_kind="chainlink_twap_60s", contract_supported=True,
-        fee_schedule={"enabled": False}, barrier_source="polymarket", barrier_confirmed=True,
+        fee_schedule={"enabled": False}, barrier_source="chainlink_twap", barrier_confirmed=True,
         up_token_id="123", down_token_id="456", probability_evaluated_at=now,
         probability_spot_observed_at=now, market_end_time=now + timedelta(seconds=600),
     )
