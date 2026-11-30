@@ -1050,9 +1050,9 @@ class SharedDataFeed:
                 except (TypeError, ValueError):
                     pass
                 prob_above, prob_below = fresh_event.prob_above, fresh_event.prob_below
+                spot_source = fresh_event.spot_source  # the spot that priced these probabilities (live gate)
                 if fresh_event.spot_price is not None and fresh_event.spot_price > 0:
                     spot = fresh_event.spot_price
-                    spot_source = fresh_event.spot_source
                 model_used = fresh_event.model_used
                 prob_source = "twap_mc_scalar" if contract.payoff_kind == TWAP_PAYOFF else "event_scalar"
                 from scripts.trader.local_eval import compute_entry_signals

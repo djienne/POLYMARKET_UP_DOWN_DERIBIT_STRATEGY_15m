@@ -123,7 +123,10 @@ def test_actual_recorded_twap_message_preserves_exact_observation():
     from scripts.trader.chainlink_feed import ChainlinkPriceFeed
     public = json.loads(FIXTURE.read_text(encoding="utf-8"))["public_verification"]
     feed = ChainlinkPriceFeed()
-    feed._process_message(json.dumps(public["oracle_message"]))
+    observed = public["oracle_observation"]  # recorded via RTDS; replayed in today's PolyBolt shape
+    feed._process_message(json.dumps({"v": 1, "channel": "price.crypto.twap", "seq": 2, "payload": {
+        "source": "chainlink", "symbol": "btcusd", "timestamp": observed["source_timestamp_ms"],
+        "value": float(observed["value"]), "full_accuracy_value": observed["value"], "window_seconds": 60}}))
     actual = feed.get_latest_twap()
     assert actual["value"] == public["oracle_observation"]["value"]
     assert actual["source_timestamp_ms"] == public["oracle_observation"]["source_timestamp_ms"]

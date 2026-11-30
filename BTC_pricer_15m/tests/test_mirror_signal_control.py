@@ -328,6 +328,16 @@ def test_mirror_entry_calls_execute_entry_without_local_edge_decision(tmp_path):
     assert trader.state.open_positions[0].opened_from_mirror_signal_id == "sig-entry"
 
 
+def test_live_mirror_entry_needs_a_chainlink_priced_probability(tmp_path):
+    trader = _trader(tmp_path)
+    tick = make_tick(market_id="btc-updown-15m-1778458500", spot_source="ws_median(binance,coinbase,kraken)")
+    calls = []
+    trader.execute_entry = lambda opportunity: calls.append(opportunity)
+
+    assert trader._handle_mirror_entry(_signal(trader, "ENTRY"), tick) == "spot_not_chainlink"
+    assert calls == []
+
+
 def test_mirror_entry_too_old_is_rejected_before_live_attempt(tmp_path):
     trader = _trader(tmp_path, mirror_signal_entry_max_consumption_age_seconds=15.0)
     tick = make_tick(market_id="btc-updown-15m-1778458500")

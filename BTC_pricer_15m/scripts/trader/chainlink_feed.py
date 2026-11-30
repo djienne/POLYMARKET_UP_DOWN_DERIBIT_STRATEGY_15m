@@ -1,23 +1,26 @@
 """Persistent Chainlink BTC/USD price feed via Polymarket WebSocket.
 
-Maintains a background WebSocket connection to wss://ws-live-data.polymarket.com,
-buffers recent Chainlink BTC/USD prices, and provides instant lookups.
+Maintains a background WebSocket connection to PolyBolt (wss://ws-live-v2.polymarket.com/ws;
+the RTDS price topics moved there on 2026-11-30), buffers recent Chainlink BTC/USD prices, and
+provides instant lookups. Price channels need CLOB API credentials (API_KEY, SECRET_KEY,
+PASSPHRASE from .env); CHAINLINK_API_KEY is sent too when set (Polymarket may require it later).
 Auto-reconnects on disconnect with exponential backoff.
 
 Instantaneous spot and authoritative 60-second TWAP observations are buffered
 separately. Resolved token payouts, rather than an inferred spot close, govern
 the accounting of current TWAP markets.
 
-Message formats from the server:
-  - Initial snapshot: {"payload": {"data": [{"timestamp": ..., "value": ...}, ...]}}
-  - Live updates:     {"payload": {"symbol": "btc/usd", "timestamp": ..., "value": ...}}
+Message formats from the server (routed by "channel"; control frames carry "op"):
+  - Initial snapshot: {"channel": ..., "snapshot": true, "payload": {"data": [{"timestamp": ..., "value": ...}, ...]}}
+  - Live updates:     {"channel": ..., "payload": {"symbol": "btcusd", "timestamp": ..., "value": ...}}
 
-Connection keepalive includes the RTDS application-level PING every 5 seconds.
+The server pings every 25 s; the websockets library answers. No text PING is sent.
 """
 
 import asyncio
 import json
 import logging
+import os
 import threading
 import time
 from decimal import Decimal, InvalidOperation
@@ -33,7 +36,7 @@ from btc_pricer.utils.price_sanity import (
 
 log = logging.getLogger(__name__)
 
-WS_URI = "wss://ws-live-data.polymarket.com"
+WS_URI = "wss://ws-live-v2.polymarket.com/ws"
 BTC_MIN = BTC_PRICE_MIN
 BTC_MAX = BTC_PRICE_MAX
 BUFFER_SECONDS = 180  # Keep 3 minutes of price history
@@ -45,16 +48,23 @@ UNHEALTHY_RECONNECT_SECONDS = 20
 UNHEALTHY_CHECK_INTERVAL = 5
 RTDS_SPOT_FRESH_SECONDS = 10.0
 CHAINLINK_SUBSCRIPTION = {
-    "action": "subscribe",
-    "subscriptions": [{
-        "topic": "crypto_prices_chainlink",
-        "type": "update",
-    }, {
-        "topic": "crypto_prices_twap_sixty",
-        "type": "update",
-        "filters": '{"symbol":"btc/usd"}',
-    }],
+    "op": "subscribe",
+    "rid": "chainlink",
+    "subscriptions": [
+        {"channel": "price.crypto", "filter": {"symbol": "btcusd", "provider": "chainlink"}},
+        {"channel": "price.crypto.twap", "filter": {"symbol": "btcusd", "window_seconds": 60, "provider": "chainlink"}},
+    ],
 }
+
+
+def auth_msg() -> str:
+    """PolyBolt auth frame; must precede the subscribe frame."""
+    msg = {"op": "auth", "rid": "auth", "auth": {
+        "apiKey": os.getenv("API_KEY", ""), "secret": os.getenv("SECRET_KEY", ""),
+        "passphrase": os.getenv("PASSPHRASE", "")}}
+    if os.getenv("CHAINLINK_API_KEY"):
+        msg["chainlink_api_key"] = os.environ["CHAINLINK_API_KEY"]
+    return json.dumps(msg)
 
 
 def _is_sane_price(price):
@@ -142,15 +152,13 @@ class ChainlinkPriceFeed:
         with self._lock:
             return dict(self._twap_buffer[-1]) if self._twap_buffer else None
 
-    def _buffer_twap(self, payload: dict) -> bool:
-        if str(payload.get("symbol") or "").lower() != "btc/usd":
-            return False
-        if payload.get("window_s", 60) != 60:
+    def _buffer_twap(self, point: dict, window_seconds) -> bool:
+        if window_seconds != 60:
             return False
         try:
-            raw = payload.get("full_accuracy_value")
-            value = Decimal(str(raw)) / Decimal(10**18) if raw is not None else Decimal(str(payload["value"]))
-            ts_ms = int(payload["timestamp"])
+            # PolyBolt sends the exact decimal price (no E18 scaling, unlike RTDS).
+            value = Decimal(str(point.get("full_accuracy_value") or point["value"]))
+            ts_ms = int(point["timestamp"])
             if not value.is_finite() or not _is_sane_price(float(value)) or ts_ms <= 0:
                 return False
         except (KeyError, TypeError, ValueError, InvalidOperation):
@@ -314,75 +322,44 @@ class ChainlinkPriceFeed:
                 self._buffer.popleft()
 
     def _process_message(self, raw_msg: str) -> bool:
-        """Parse a WebSocket message and buffer valid price points.
+        """Parse one PolyBolt frame and buffer Chainlink BTC/USD points.
 
-        Handles two formats:
-          1. Initial snapshot: payload.data[] array of {timestamp, value}
-          2. Live update: payload with {symbol, timestamp, value} directly
+        Only data frames on price.crypto / price.crypto.twap whose payload says
+        source "chainlink" and symbol btcusd are buffered: snapshot points from
+        payload.data[], live points from the payload itself. Control frames, other
+        providers and other channels only mark the socket alive, so a non-Chainlink
+        price can never be published as polymarket_rtds.
 
         Returns True if this was a valid server message, False if empty/junk.
         """
         if not raw_msg or not raw_msg.strip():
             return False
-
-        text = raw_msg.strip()
-        if text.upper() in {"PING", "PONG"}:
-            self._last_message_time = time.time()
-            return True
-
         try:
             data = json.loads(raw_msg)
         except json.JSONDecodeError:
             log.warning(f"Invalid JSON from WebSocket: {raw_msg[:100]}")
             return False
-
-        topic = data.get("topic")
-        if topic == "crypto_prices_twap_sixty":
-            self._buffer_twap(data.get("payload") or {})
-            self._last_message_time = time.time()
-            return True
-        if topic and topic not in ("crypto_prices_chainlink", "crypto_prices"):
-            self._last_message_time = time.time()
-            return True
-
-        payload = data.get("payload")
-        if not payload:
-            # Valid JSON but no payload (e.g. empty ack) â€” still counts as alive
-            self._last_message_time = time.time()
-            return True
-
-        symbol = str(payload.get("symbol") or "").lower()
-        if symbol and symbol != "btc/usd":
-            self._last_message_time = time.time()
-            return True
-
-        added = 0
-
-        # Format 1: initial snapshot â€” payload.data[] array
-        price_data = payload.get("data", [])
-        if price_data and isinstance(price_data, list):
-            for point in price_data:
-                point_symbol = str(point.get("symbol") or symbol or "").lower()
-                if point_symbol and point_symbol != "btc/usd":
-                    continue
-                if self._buffer_point(point.get("timestamp"), point.get("value")):
-                    added += 1
-
-        # Format 2: live update â€” payload has timestamp/value directly
-        if not price_data and "value" in payload and "timestamp" in payload:
-            if symbol != "btc/usd":
-                self._last_message_time = time.time()
-                return True
-            if self._buffer_point(payload.get("timestamp"), payload.get("value")):
-                added += 1
-
-        self._trim_buffer()
-
-        # Update last message time on ANY valid server response
         self._last_message_time = time.time()
-        if added > 0:
-            self._reconnect_delay = 1.0  # Reset backoff on data received
-
+        if not isinstance(data, dict):
+            return True
+        if "op" in data:  # control frame: authed / subscribed / error / pong
+            if data["op"] == "error" or (data["op"] == "subscribed" and data.get("provider") != "chainlink"):
+                log.warning("PolyBolt %s: %s", data["op"],
+                            {k: data.get(k) for k in ("code", "channel", "provider", "message")})
+            return True
+        channel, payload = data.get("channel"), data.get("payload")
+        if channel not in ("price.crypto", "price.crypto.twap") or not isinstance(payload, dict):
+            return True
+        if payload.get("source") != "chainlink" or payload.get("symbol") != "btcusd":
+            return True
+        points = payload["data"] if isinstance(payload.get("data"), list) else [payload]
+        if channel == "price.crypto.twap":
+            for point in points:
+                self._buffer_twap(point, payload.get("window_seconds"))
+            return True
+        if sum(self._buffer_point(p.get("timestamp"), p.get("value")) for p in points):
+            self._reconnect_delay = 1.0  # reset backoff only once prices flow
+        self._trim_buffer()
         return True
 
     def _run_loop(self):
@@ -424,7 +401,7 @@ class ChainlinkPriceFeed:
         """One WebSocket session: connect, subscribe, receive messages.
 
         The live Chainlink subscription pushes BTC/USD updates after a single
-        subscribe message. Protocol and RTDS application heartbeats are sent.
+        auth and subscribe frame.
         """
         import websockets
 
@@ -435,17 +412,15 @@ class ChainlinkPriceFeed:
         ) as ws:
             self._ws = ws
             self._connected = True
-            self._reconnect_delay = 1.0
             log.info("Chainlink WebSocket connected")
 
-            # Initial subscribe
+            await ws.send(auth_msg())
             await ws.send(self._subscribe_msg())
 
             # Run receive + health watchdog concurrently
             receive_task = asyncio.create_task(self._receive_loop(ws))
             watchdog_task = asyncio.create_task(self._unhealthy_watchdog(ws))
-            heartbeat_task = asyncio.create_task(self._application_heartbeat(ws))
-            tasks = [receive_task, watchdog_task, heartbeat_task]
+            tasks = [receive_task, watchdog_task]
 
             try:
                 done, pending = await asyncio.wait(
@@ -483,13 +458,6 @@ class ChainlinkPriceFeed:
                 if self._running:
                     log.warning(f"WebSocket receive error: {e}")
                 return
-
-    async def _application_heartbeat(self, ws):
-        """RTDS requires text PING in addition to websocket protocol pings."""
-        while self._running:
-            await asyncio.sleep(5)
-            if self._running:
-                await ws.send("PING")
 
     async def _unhealthy_watchdog(self, ws):
         """Force reconnect when prices stop flowing despite a live socket.

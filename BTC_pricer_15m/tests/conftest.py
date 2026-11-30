@@ -159,8 +159,9 @@ def make_tick(
     settlement_pending=False,
     final_spot=None,
     final_spot_source="",
+    spot_source="polymarket_rtds",
 ) -> TickData:
-    """Create a TickData for testing."""
+    """Create a TickData for testing (priced on Polymarket's Chainlink spot by default)."""
     if prob_below is None:
         prob_below = 1.0 - prob_above
     if poly_prob_down is None:
@@ -196,6 +197,7 @@ def make_tick(
         settlement_pending=settlement_pending,
         final_spot=final_spot,
         final_spot_source=final_spot_source,
+        spot_source=spot_source,
     )
 
 

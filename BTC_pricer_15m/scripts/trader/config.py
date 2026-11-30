@@ -462,6 +462,10 @@ class TraderConfig:
     live_recheck_delay_seconds: float = 1.0
     live_entry_spot_recheck_enabled: bool = True
     live_entry_spot_recheck_buffer_usd: float = 5.0
+    # Real money only on probabilities priced off Polymarket's Chainlink spot (the
+    # settlement source); fallback spots keep paper running. No YAML key on purpose:
+    # older images reject unknown live keys.
+    require_chainlink_spot_for_entry: bool = True
     tp_fill_balance_recheck_seconds: float = 2.0
     # Entry order is GTC + IOC-like: poll for fill up to this many seconds
     # then cancel any unfilled residual. Replaces the prior FOK semantics,

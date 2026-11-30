@@ -8,6 +8,7 @@ import re
 import requests
 import sys
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -21,7 +22,7 @@ from btc_pricer.utils.price_sanity import (
     BTC_PRICE_MIN,
     is_sane_btc_price,
 )
-from scripts.trader.chainlink_feed import CHAINLINK_SUBSCRIPTION
+from scripts.trader.chainlink_feed import ChainlinkPriceFeed
 
 GAMMA_URL = "https://gamma-api.polymarket.com"
 BINANCE_URL = "https://api.binance.com/api/v3"
@@ -176,102 +177,27 @@ def _is_sane_btc_price(price):
     return is_sane_btc_price(price)
 
 
-def _fetch_chainlink_ws(subscribe_msg, parse_fn, timeout=10):
-    """Connect to Polymarket WebSocket, subscribe, and parse messages.
+def _chainlink_price_at(timestamp_utc, timeout=10.0):
+    """Chainlink BTC/USD within 15 s of a timestamp, from a short-lived PolyBolt session.
 
-    Handles asyncio.run() safely (creates new loop if needed).
-    Returns whatever parse_fn returns, or None on failure.
+    The session's snapshot covers only the last ~2 minutes; older targets return None.
     """
-    import asyncio
-    import websockets
-
-    async def _inner():
-        uri = "wss://ws-live-data.polymarket.com"
-        async with websockets.connect(uri, close_timeout=5, open_timeout=10) as ws:
-            await ws.send(json.dumps(subscribe_msg))
-            deadline = asyncio.get_running_loop().time() + timeout
-            while True:
-                remaining = deadline - asyncio.get_running_loop().time()
-                if remaining <= 0:
-                    return None
-                msg = await asyncio.wait_for(ws.recv(), timeout=remaining)
-                if not msg or not msg.strip():
-                    continue
-                data = json.loads(msg)
-                result = parse_fn(data)
-                if result is not None:
-                    return result
-        return None
-
+    feed = ChainlinkPriceFeed()
+    feed.start()
     try:
-        # Handle case where event loop is already running
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            loop = None
-
-        if loop and loop.is_running():
-            # Can't use asyncio.run() inside an existing loop
-            import concurrent.futures
-            with concurrent.futures.ThreadPoolExecutor() as pool:
-                return pool.submit(asyncio.run, _inner()).result(timeout=20)
-        else:
-            return asyncio.run(_inner())
-    except Exception as e:
-        _price_log.warning(f"WebSocket fetch failed: {e}")
-        return None
-
-
-_CHAINLINK_SUB = CHAINLINK_SUBSCRIPTION
-_CHAINLINK_SNAPSHOT_SUB = {
-    "action": "subscribe",
-    "subscriptions": [
-        {
-            "topic": "crypto_prices_chainlink",
-            "type": "*",
-            "filters": '{"symbol":"btc/usd"}',
-        }
-    ],
-}
-
-
-def get_chainlink_btc_price():
-    """Get current Chainlink BTC/USD price from Polymarket's WebSocket.
-
-    Returns:
-        float price or None on failure.
-    """
-    def _parse(data):
-        if data.get("topic") not in (None, "crypto_prices_chainlink", "crypto_prices"):
-            return None
-        payload = data.get("payload", {})
-        payload_symbol = str(payload.get("symbol") or "").lower()
-        # Format 1: initial snapshot with data[] array
-        price_data = payload.get("data", [])
-        if price_data:
-            for point in reversed(price_data):
-                point_symbol = str(point.get("symbol") or payload_symbol or "").lower()
-                if point_symbol and point_symbol != "btc/usd":
-                    continue
-                val = point.get("value")
-                if _is_sane_btc_price(val):
-                    return val
-        # Format 2: live update with value directly in payload
-        if "value" in payload and _is_sane_btc_price(payload["value"]):
-            if payload_symbol != "btc/usd":
-                return None
-            return payload["value"]
-        return None
-
-    return _fetch_chainlink_ws(_CHAINLINK_SUB, _parse)
+        deadline = time.time() + timeout
+        while feed.buffer_size == 0 and time.time() < deadline:
+            time.sleep(0.2)
+        return feed.get_price_at(timestamp_utc)
+    finally:
+        feed.stop()
 
 
 def get_chainlink_price_at(timestamp_utc):
     """Get Chainlink BTC/USD price at a specific timestamp.
 
-    Connects to Polymarket WebSocket, receives recent price history,
-    finds the closest price to the target timestamp, and cross-validates
-    against Binance. Falls back to Binance kline if WebSocket fails.
+    Reads Polymarket's Chainlink feed (the resolution source) and cross-validates
+    against Binance. Falls back to the Binance kline if Chainlink has no point.
 
     Args:
         timestamp_utc: Target datetime (UTC).
@@ -279,45 +205,11 @@ def get_chainlink_price_at(timestamp_utc):
     Returns:
         float price or None.
     """
-    target_ms = int(timestamp_utc.timestamp() * 1000)
-
-    def _parse(data):
-        payload = data.get("payload", {})
-        payload_symbol = str(payload.get("symbol") or "").lower()
-        # Format 1: initial snapshot with data[] array
-        price_data = payload.get("data", [])
-        # Format 2: live update with value directly in payload
-        if not price_data and "value" in payload and "timestamp" in payload:
-            if payload_symbol != "btc/usd":
-                return None
-            price_data = [payload]
-        if not price_data:
-            return None
-        # Filter to only valid data points
-        valid = []
-        for point in price_data:
-            point_symbol = str(point.get("symbol") or payload_symbol or "").lower()
-            if point_symbol and point_symbol != "btc/usd":
-                continue
-            if (
-                "timestamp" in point and "value" in point
-                and _is_sane_btc_price(point["value"])
-            ):
-                valid.append(point)
-        if not valid:
-            return None
-        best = min(valid, key=lambda p: abs(p["timestamp"] - target_ms))
-        diff_s = abs(best["timestamp"] - target_ms) / 1000
-        if diff_s > 60:  # Must be within 60 seconds of target
-            _price_log.warning(f"Closest Chainlink point is {diff_s:.0f}s from target — too stale")
-            return None
-        return best["value"], diff_s
-
     chainlink_price = None
-    result = _fetch_chainlink_ws(_CHAINLINK_SNAPSHOT_SUB, _parse)
-    if result is not None:
-        chainlink_price, diff_s = result
-        _price_log.debug(f"Chainlink price at target: ${chainlink_price:,.2f} ({diff_s:.0f}s offset)")
+    try:
+        chainlink_price = _chainlink_price_at(timestamp_utc)
+    except Exception as e:  # noqa: BLE001 - Binance fallback below
+        _price_log.warning(f"Chainlink fetch failed: {e}")
 
     # Also get Binance for cross-validation
     binance_price = None

@@ -7,10 +7,8 @@ from datetime import datetime, timezone, timedelta
 from unittest.mock import patch, MagicMock
 
 from scripts.polymarket_btc_15m import (
-    _CHAINLINK_SNAPSHOT_SUB,
     _is_sane_btc_price,
     get_binance_price_at,
-    get_chainlink_btc_price,
     get_chainlink_price_at,
 )
 from scripts.trader.chainlink_feed import (
@@ -20,19 +18,23 @@ from scripts.trader.chainlink_feed import (
 )
 
 
+def spot_frame(points=None, channel="price.crypto", **payload):
+    """A PolyBolt data frame (a snapshot when points are given), as captured 2026-11-30."""
+    body = {"source": "chainlink", "symbol": "btcusd", **payload}
+    if points is not None:
+        body["data"] = points
+    return json.dumps({"v": 1, "channel": channel, "seq": 1, "payload": body})
+
+
 class TestChainlinkSubscription:
-    """Lock the Polymarket RTDS live-update subscription shape."""
+    """Lock the PolyBolt subscription shape (provider pinned to Chainlink)."""
 
     def test_uses_distinct_spot_and_sixty_second_twap_subscriptions(self):
-        assert CHAINLINK_SUBSCRIPTION["action"] == "subscribe"
-        subscriptions = CHAINLINK_SUBSCRIPTION["subscriptions"]
-        assert len(subscriptions) == 2
-        assert subscriptions[0] == {
-            "topic": "crypto_prices_chainlink",
-            "type": "update",
-        }
-        assert "filters" not in subscriptions[0]
-        assert subscriptions[1] == {"topic": "crypto_prices_twap_sixty", "type": "update", "filters": '{"symbol":"btc/usd"}'}
+        assert CHAINLINK_SUBSCRIPTION["op"] == "subscribe"
+        assert CHAINLINK_SUBSCRIPTION["subscriptions"] == [
+            {"channel": "price.crypto", "filter": {"symbol": "btcusd", "provider": "chainlink"}},
+            {"channel": "price.crypto.twap", "filter": {"symbol": "btcusd", "window_seconds": 60, "provider": "chainlink"}},
+        ]
 
 
 class TestSanityCheck:
@@ -90,17 +92,10 @@ class TestChainlinkFeedProcessMessage:
 
     def test_valid_message(self):
         feed = ChainlinkPriceFeed()
-        msg = json.dumps({
-            "topic": "crypto_prices",
-            "type": "update",
-            "timestamp": int(time.time() * 1000),
-            "payload": {
-                "data": [
-                    {"timestamp": int(time.time() * 1000), "value": 71000.0},
-                    {"timestamp": int(time.time() * 1000) + 1000, "value": 71001.5},
-                ]
-            }
-        })
+        msg = spot_frame([
+            {"timestamp": int(time.time() * 1000), "value": 71000.0},
+            {"timestamp": int(time.time() * 1000) + 1000, "value": 71001.5},
+        ])
         feed._process_message(msg)
         assert feed.buffer_size == 2
         assert feed.get_latest_price() == 71001.5
@@ -122,73 +117,56 @@ class TestChainlinkFeedProcessMessage:
 
     def test_insane_price_rejected(self):
         feed = ChainlinkPriceFeed()
-        msg = json.dumps({
-            "payload": {
-                "data": [
-                    {"timestamp": int(time.time() * 1000), "value": 5.0},  # Insane
-                    {"timestamp": int(time.time() * 1000), "value": 71000.0},  # OK
-                ]
-            }
-        })
+        msg = spot_frame([
+            {"timestamp": int(time.time() * 1000), "value": 5.0},  # Insane
+            {"timestamp": int(time.time() * 1000), "value": 71000.0},  # OK
+        ])
         feed._process_message(msg)
         assert feed.buffer_size == 1  # Only sane price kept
         assert feed.get_latest_price() == 71000.0
 
     def test_missing_keys_in_data_points(self):
         feed = ChainlinkPriceFeed()
-        msg = json.dumps({
-            "payload": {
-                "data": [
-                    {"timestamp": int(time.time() * 1000)},  # Missing value
-                    {"value": 71000.0},  # Missing timestamp
-                    {"timestamp": int(time.time() * 1000), "value": 71500.0},  # OK
-                ]
-            }
-        })
+        msg = spot_frame([
+            {"timestamp": int(time.time() * 1000)},  # Missing value
+            {"value": 71000.0},  # Missing timestamp
+            {"timestamp": int(time.time() * 1000), "value": 71500.0},  # OK
+        ])
         feed._process_message(msg)
         assert feed.buffer_size == 1
 
     def test_live_update_format(self):
         """Live updates have value/timestamp directly in payload (no data array)."""
         feed = ChainlinkPriceFeed()
-        msg = json.dumps({
-            "topic": "crypto_prices_chainlink",
-            "type": "update",
-            "timestamp": int(time.time() * 1000),
-            "payload": {
-                "symbol": "btc/usd",
-                "timestamp": int(time.time() * 1000),
-                "value": 71500.0,
-            }
-        })
-        feed._process_message(msg)
+        feed._process_message(spot_frame(timestamp=int(time.time() * 1000), value=71500.0))
         assert feed.buffer_size == 1
         assert feed.get_latest_price() == 71500.0
 
     def test_wrong_symbol_ignored(self):
         feed = ChainlinkPriceFeed()
-        msg = json.dumps({
-            "topic": "crypto_prices_chainlink",
-            "payload": {
-                "symbol": "eth/usd",
-                "timestamp": int(time.time() * 1000),
-                "value": 3500.0,
-            },
-        })
-        assert feed._process_message(msg)
+        assert feed._process_message(spot_frame(symbol="ethusd", timestamp=int(time.time() * 1000), value=3500.0))
         assert feed.buffer_size == 0
 
-    def test_live_update_without_symbol_ignored(self):
+    def test_only_chainlink_prices_on_the_spot_channel_are_buffered(self):
+        """A server fallback to another provider, the TWAP channel, or a channel-less
+        (old RTDS) frame must never become the polymarket_rtds spot."""
         feed = ChainlinkPriceFeed()
-        msg = json.dumps({
-            "topic": "crypto_prices_chainlink",
-            "payload": {
-                "timestamp": int(time.time() * 1000),
-                "value": 71500.0,
-            },
-        })
-        assert feed._process_message(msg)
+        now_ms = int(time.time() * 1000)
+        assert feed._process_message(spot_frame(source="pyth", timestamp=now_ms, value=71500.0))
+        assert feed._process_message(spot_frame(channel="price.crypto.twap", window_seconds=60,
+                                                timestamp=now_ms, value=71400.0))
+        assert feed._process_message(json.dumps({"topic": "crypto_prices_chainlink",
+            "payload": {"symbol": "btc/usd", "timestamp": now_ms, "value": 71500.0}}))
         assert feed.buffer_size == 0
+        assert feed.get_latest_twap()["value"] == "71400.0"
+
+    def test_control_frames_buffer_nothing(self):
+        feed = ChainlinkPriceFeed()
+        for frame in ({"op": "authed", "rid": "auth"},
+                      {"op": "error", "code": "chainlink_key_required", "channel": "price.crypto"},
+                      {"op": "subscribed", "channel": "price.crypto", "provider": "pyth"}):
+            assert feed._process_message(json.dumps(frame))
+        assert feed.buffer_size == 0 and feed.get_latest_twap() is None
 
     def test_latest_price_info_marks_stale_source(self):
         feed = ChainlinkPriceFeed()
@@ -203,15 +181,9 @@ class TestChainlinkFeedProcessMessage:
         """Initial snapshot (data[]) then live update (direct payload)."""
         feed = ChainlinkPriceFeed()
         now_ms = int(time.time() * 1000)
-        # Snapshot
-        feed._process_message(json.dumps({
-            "payload": {"data": [{"timestamp": now_ms, "value": 71000.0}]}
-        }))
+        feed._process_message(spot_frame([{"timestamp": now_ms, "value": 71000.0}]))  # snapshot
         assert feed.buffer_size == 1
-        # Live update
-        feed._process_message(json.dumps({
-            "payload": {"symbol": "btc/usd", "timestamp": now_ms + 5000, "value": 71050.0}
-        }))
+        feed._process_message(spot_frame(timestamp=now_ms + 5000, value=71050.0))  # live update
         assert feed.buffer_size == 2
         assert feed.get_latest_price() == 71050.0
 
@@ -219,14 +191,10 @@ class TestChainlinkFeedProcessMessage:
         feed = ChainlinkPriceFeed()
         now_ms = int(time.time() * 1000)
         # Add old point (15 minutes ago) and recent point
-        msg = json.dumps({
-            "payload": {
-                "data": [
-                    {"timestamp": now_ms - 900_000, "value": 70000.0},  # 15 min old
-                    {"timestamp": now_ms, "value": 71000.0},  # Now
-                ]
-            }
-        })
+        msg = spot_frame([
+            {"timestamp": now_ms - 900_000, "value": 70000.0},  # 15 min old
+            {"timestamp": now_ms, "value": 71000.0},  # Now
+        ])
         feed._process_message(msg)
         assert feed.buffer_size == 1  # Old one trimmed (>180s)
         assert feed.get_latest_price() == 71000.0
@@ -239,16 +207,12 @@ class TestChainlinkFeedGetPriceAt:
         feed = ChainlinkPriceFeed()
         now_ms = int(time.time() * 1000)
         # Add points at -30s, -20s, -10s, now
-        msg = json.dumps({
-            "payload": {
-                "data": [
-                    {"timestamp": now_ms - 30_000, "value": 70900.0},
-                    {"timestamp": now_ms - 20_000, "value": 70950.0},
-                    {"timestamp": now_ms - 10_000, "value": 71000.0},
-                    {"timestamp": now_ms, "value": 71050.0},
-                ]
-            }
-        })
+        msg = spot_frame([
+            {"timestamp": now_ms - 30_000, "value": 70900.0},
+            {"timestamp": now_ms - 20_000, "value": 70950.0},
+            {"timestamp": now_ms - 10_000, "value": 71000.0},
+            {"timestamp": now_ms, "value": 71050.0},
+        ])
         feed._process_message(msg)
         return feed, now_ms
 
@@ -279,47 +243,30 @@ class TestChainlinkFeedGetPriceAt:
 
 
 class TestOneShotChainlinkHelpers:
-    def test_get_chainlink_btc_price_ignores_non_btc_live_update(self, monkeypatch):
-        now_ms = int(time.time() * 1000)
-
-        def fake_fetch(subscribe_msg, parse_fn, timeout=10):
-            assert subscribe_msg == CHAINLINK_SUBSCRIPTION
-            assert parse_fn({
-                "payload": {
-                    "symbol": "eth/usd",
-                    "timestamp": now_ms,
-                    "value": 3500.0,
-                },
-            }) is None
-            return parse_fn({
-                "payload": {
-                    "symbol": "btc/usd",
-                    "timestamp": now_ms,
-                    "value": 71500.0,
-                },
-            })
-
-        monkeypatch.setattr("scripts.polymarket_btc_15m._fetch_chainlink_ws", fake_fetch)
-        assert get_chainlink_btc_price() == pytest.approx(71500.0)
-
-    def test_get_chainlink_price_at_filters_non_btc_points(self, monkeypatch):
+    def test_get_chainlink_price_at_reads_a_short_lived_feed_then_falls_back(self, monkeypatch):
         target = datetime(2026, 5, 20, 12, 0, tzinfo=timezone.utc)
-        target_ms = int(target.timestamp() * 1000)
+        calls = []
 
-        def fake_fetch(subscribe_msg, parse_fn, timeout=10):
-            assert subscribe_msg == _CHAINLINK_SNAPSHOT_SUB
-            return parse_fn({
-                "payload": {
-                    "data": [
-                        {"symbol": "eth/usd", "timestamp": target_ms, "value": 3500.0},
-                        {"symbol": "btc/usd", "timestamp": target_ms + 1000, "value": 71500.0},
-                    ]
-                },
-            })
+        class FakeFeed:
+            buffer_size = 1
+            price = 71500.0
 
-        monkeypatch.setattr("scripts.polymarket_btc_15m._fetch_chainlink_ws", fake_fetch)
+            def start(self):
+                calls.append("start")
+
+            def stop(self):
+                calls.append("stop")
+
+            def get_price_at(self, ts):
+                assert ts == target
+                return FakeFeed.price
+
+        monkeypatch.setattr("scripts.polymarket_btc_15m.ChainlinkPriceFeed", FakeFeed)
         monkeypatch.setattr("scripts.polymarket_btc_15m.get_binance_price_at", lambda _ts: 71505.0)
         assert get_chainlink_price_at(target) == pytest.approx(71500.0)
+        assert calls == ["start", "stop"]
+        FakeFeed.price = None  # no Chainlink point near the target -> Binance fallback
+        assert get_chainlink_price_at(target) == pytest.approx(71505.0)
 
 
 class TestChainlinkFeedHealth:

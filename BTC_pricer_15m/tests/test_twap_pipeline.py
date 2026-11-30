@@ -205,8 +205,9 @@ def test_oracle_average_preserves_precision_and_cannot_overwrite_spot(tmp_path):
     from scripts.trader.chainlink_feed import ChainlinkPriceFeed
     from scripts.trader.spot_daemon import SpotDaemon
     feed = ChainlinkPriceFeed()
-    raw = {"topic": "crypto_prices_twap_sixty", "payload": {"symbol": "btc/usd", "timestamp": 1788594300000,
-        "value": 80_000.0, "full_accuracy_value": "80000123456789012345678", "window_s": 60}}
+    raw = {"v": 1, "channel": "price.crypto.twap", "seq": 2, "payload": {"source": "chainlink", "symbol": "btcusd",
+        "timestamp": 1788594300000, "value": 80_000.0, "full_accuracy_value": "80000.123456789012345678",
+        "window_seconds": 60}}
     feed._process_message(json.dumps(raw))
     assert feed.get_latest_price() is None
     assert feed.get_latest_twap()["value"] == "80000.123456789012345678"
@@ -298,14 +299,21 @@ def test_stopping_websocket_cancels_and_joins_its_own_session(monkeypatch, feed_
     assert feed._loop is None
 
 
-def test_oneshot_spot_reader_cannot_accept_twap_as_spot(monkeypatch):
-    from scripts import polymarket_btc_15m as module
-    def fetch(subscription, parse, timeout=10):
-        payload = {"symbol": "btc/usd", "timestamp": 1788594300000, "value": 80_000}
-        assert parse({"topic": "crypto_prices_twap_sixty", "payload": payload}) is None
-        return parse({"topic": "crypto_prices_chainlink", "payload": payload})
-    monkeypatch.setattr(module, "_fetch_chainlink_ws", fetch)
-    assert module.get_chainlink_btc_price() == 80_000
+def test_tick_spot_source_is_the_one_that_priced_the_probability(tmp_path, monkeypatch):
+    """The live Chainlink gate reads tick.spot_source: it must name the spot behind the
+    probability, not the latest Redis tick (here Chainlink while calc priced on the fallback)."""
+    feed, broker, event, _contract = modern_feed(tmp_path, monkeypatch)
+    monkeypatch.setattr(feed, "_resolve_current_spot", lambda: (80_100.0, "polymarket_rtds"))
+    priced_on_fallback = replace(event, event_id=event.event_id + "f", spot_price=None,
+                                 spot_source="ws_median(binance,coinbase,kraken)")
+    assert broker.publish(priced_on_fallback)
+    tick = feed.tick()
+    assert tick.spot_source == "ws_median(binance,coinbase,kraken)"
+    from scripts.trader.single_trader import live_entry_spot_not_chainlink
+    cfg = SimpleNamespace(require_chainlink_spot_for_entry=True)
+    assert live_entry_spot_not_chainlink(cfg, tick)
+    assert not live_entry_spot_not_chainlink(cfg, SimpleNamespace(spot_source="polymarket_rtds"))
+    assert not live_entry_spot_not_chainlink(SimpleNamespace(require_chainlink_spot_for_entry=False), tick)
 
 
 def test_twap_threshold_cannot_fall_back_to_an_instant_oracle_point(monkeypatch):

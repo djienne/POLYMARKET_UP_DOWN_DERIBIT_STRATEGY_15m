@@ -167,6 +167,15 @@ def _emit(*args, sep: str = " ", end: str = "\n", flush: bool = False) -> None:
             log.info(line)
 
 
+def live_entry_spot_not_chainlink(config, tick) -> bool:
+    """True when a live entry would rest on a probability priced off a non-Chainlink spot.
+
+    Polymarket settles on Chainlink; the ws_median / Binance fallbacks keep paper
+    running through feed outages but must not move real money.
+    """
+    return bool(getattr(config, "require_chainlink_spot_for_entry", True)) and tick.spot_source != "polymarket_rtds"
+
+
 class ProceedsUnverifiedError(Exception):
     """Raised by ``_record_exit`` when on-chain proceeds cannot be verified
     in live mode and we refuse to fabricate a fill at the limit price.
@@ -3379,7 +3388,14 @@ class SingleTrader:
             )
             self.log(f"Mirror ENTRY skipped: CLOB taker-health unhealthy ({clob_block})")
             return "clob_taker_outage"
-        attempt_number = int(self._mirror_entry_retry_attempts.get(signal.signal_id, 0) or 0) + 1
+        if self.executor.is_live and live_entry_spot_not_chainlink(self.config, tick):
+            self._log_mirror_signal_audit(
+                signal, stage="attempt_result", status="rejected",
+                reason="spot_not_chainlink", details={"spot_source": tick.spot_source},
+            )
+            self.log(f"Mirror ENTRY skipped: probability priced on '{tick.spot_source}' spot, not Chainlink")
+            return "spot_not_chainlink"
+        attempt_number =int(self._mirror_entry_retry_attempts.get(signal.signal_id, 0) or 0) + 1
         latency = self._mirror_signal_latency_details(signal)
         self._log_mirror_signal_audit(
             signal,
