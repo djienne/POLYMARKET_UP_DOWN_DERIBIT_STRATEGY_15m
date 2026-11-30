@@ -14,6 +14,7 @@ from scripts.trader.executor import OrderResult
 from scripts.trader.mirror_control import (
     MirrorTradeSignal,
     RedisMirrorSignalSubscriber,
+    ack_is_unplaceable_rejection,
     mirror_config_hash_from_trader,
     resolve_mirror_instance_id,
 )
@@ -328,14 +329,22 @@ def test_mirror_entry_calls_execute_entry_without_local_edge_decision(tmp_path):
     assert trader.state.open_positions[0].opened_from_mirror_signal_id == "sig-entry"
 
 
-def test_live_mirror_entry_needs_a_chainlink_priced_probability(tmp_path):
+def test_live_entry_needs_a_chainlink_priced_probability(tmp_path):
     trader = _trader(tmp_path)
     tick = make_tick(market_id="btc-updown-15m-1778458500", spot_source="ws_median(binance,coinbase,kraken)")
+    real_execute_entry = trader.execute_entry
     calls = []
     trader.execute_entry = lambda opportunity: calls.append(opportunity)
 
-    assert trader._handle_mirror_entry(_signal(trader, "ENTRY"), tick) == "spot_not_chainlink"
+    trader._process_mirror_signal(_signal(trader, "ENTRY"), tick)
     assert calls == []
+    # Terminal (no per-tick retries) and not an order failure, so the grid keeps its paper entry.
+    assert trader._mirror_subscriber.acks[-1] == ("sig-entry", "rejected", "spot_not_chainlink")
+    assert trader.state.has_processed_mirror_signal("sig-entry")
+    assert not ack_is_unplaceable_rejection({"status": "rejected", "event": "ENTRY", "reason": "spot_not_chainlink"})
+    # Any other live path (local entry) is stopped at the shared execute_entry.
+    trader.state.current_market = {"market_id": tick.market_id, "title": "t"}
+    assert real_execute_entry({"direction": "UP", "tick": tick}).rejection_reason == "spot_not_chainlink"
 
 
 def test_mirror_entry_too_old_is_rejected_before_live_attempt(tmp_path):

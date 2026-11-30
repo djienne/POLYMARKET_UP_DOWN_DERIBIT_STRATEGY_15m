@@ -171,9 +171,11 @@ def live_entry_spot_not_chainlink(config, tick) -> bool:
     """True when a live entry would rest on a probability priced off a non-Chainlink spot.
 
     Polymarket settles on Chainlink; the ws_median / Binance fallbacks keep paper
-    running through feed outages but must not move real money.
+    running through feed outages but must not move real money. A missing tick counts
+    as not Chainlink.
     """
-    return bool(getattr(config, "require_chainlink_spot_for_entry", True)) and tick.spot_source != "polymarket_rtds"
+    return (bool(getattr(config, "require_chainlink_spot_for_entry", True))
+            and getattr(tick, "spot_source", "") != "polymarket_rtds")
 
 
 class ProceedsUnverifiedError(Exception):
@@ -4227,6 +4229,11 @@ class SingleTrader:
         capital_before_entry: Optional[float] = None
         capital_source = "state"
         tick = opportunity.get("tick")
+        if self.executor.is_live and live_entry_spot_not_chainlink(self.config, tick):
+            # Backstop for every live path (e.g. local entry); mirror entries are refused
+            # earlier with a bare status so the grid keeps its paper entry.
+            return EntryAttemptResult(rejection_reason="spot_not_chainlink",
+                                      rejection_details={"spot_source": getattr(tick, "spot_source", None)})
         if tick is not None:
             inputs_ok, inputs_reason = entry_inputs_valid(tick)
             if not inputs_ok:

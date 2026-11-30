@@ -316,6 +316,7 @@ def _opportunity():
         time_remaining_seconds=500.0,
         prob_above=0.9,
         prob_below=0.1,
+        spot_source="polymarket_rtds",
     )
     return {
         "direction": "UP",
