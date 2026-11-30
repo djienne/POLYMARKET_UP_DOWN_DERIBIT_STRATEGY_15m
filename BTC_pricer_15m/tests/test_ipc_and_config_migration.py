@@ -368,3 +368,17 @@ def test_leaderboard_ipc_builds_dashboard_payload_rows(tmp_path: Path) -> None:
             "written_at": None,
         }
     ]
+
+
+def test_spot_daemon_stream_never_falls_back_to_calc_calibration_stream(tmp_path: Path) -> None:
+    from scripts.trader.spot_daemon import SpotDaemonConfig
+    from scripts.trader.spot_ipc import DEFAULT_STREAM
+
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text(
+        "calc:\n  redis_stream: market.calibration\n  redis_url: redis://redis:6379/0\nspot:\n  channel: spot\n",
+        encoding="utf-8",
+    )
+    cfg = SpotDaemonConfig.from_file(cfg_path)
+    assert cfg.stream == DEFAULT_STREAM != "market.calibration"
+    assert cfg.redis_url == "redis://redis:6379/0"  # the shared Redis URL is still inherited

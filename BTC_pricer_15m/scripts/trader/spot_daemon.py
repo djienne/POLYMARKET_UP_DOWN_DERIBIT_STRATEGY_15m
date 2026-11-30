@@ -76,7 +76,7 @@ class SpotDaemonConfig:
         return cls(
             redis_url=str(raw.get("redis_url") or DEFAULT_REDIS_URL),
             latest_key=str(raw.get("latest_key") or DEFAULT_LATEST_KEY),
-            stream=str(raw.get("stream") or raw.get("redis_stream") or DEFAULT_STREAM),
+            stream=str(raw.get("stream") or DEFAULT_STREAM),  # never calc.redis_stream (calibration)
             channel=str(raw.get("channel") or DEFAULT_CHANNEL),
             redis_maxlen=int(raw.get("redis_maxlen") or 20_000),
             rtds_stale_after_seconds=float(
