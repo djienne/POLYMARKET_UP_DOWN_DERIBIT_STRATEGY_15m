@@ -1,7 +1,8 @@
-"""Compare calc's locked strikes with Polymarket's official priceToBeat (Gamma eventMetadata).
+"""Compare calc's locked strikes (and settlement prices) with Polymarket's official values.
 
-The TWAP contracts' priceToBeat is the Chainlink 60 s TWAP at the window start, so a
-chainlink_twap strike must match it exactly. Gamma posts it ~20 min after the start.
+The TWAP contracts' priceToBeat/finalPrice (Gamma eventMetadata) are the Chainlink 60 s TWAP
+at the window start/end, so chainlink_twap strikes and settlements must match them exactly.
+Gamma posts them ~20 min after the window. Same file in the 5m and 15m stacks.
 Usage: python -m scripts.check_barrier_identity [results/settlements] [last_n]
 """
 import json
@@ -18,13 +19,17 @@ def main(settlements: Path, last_n: int) -> int:
         row = json.loads(rec.read_text(encoding="utf-8"))
         with urllib.request.urlopen(GAMMA + rec.stem, timeout=20) as r:
             events = json.load(r)
-        ptb = ((events[0].get("eventMetadata") or {}) if events else {}).get("priceToBeat")
-        if ptb is None or row.get("strike") is None:
-            print(f"{rec.stem}: not posted yet")
-            continue
-        d = float(row["strike"]) - float(ptb)
-        diffs.append(abs(d))
-        print(f"{rec.stem}: strike={row['strike']:.6f} [{row.get('strike_source')}] ptb={ptb:.6f} diff={d:+.6f}")
+        meta = (events[0].get("eventMetadata") or {}) if events else {}
+        for ours, theirs, label in (("strike", "priceToBeat", "strike"), ("settlement_price", "finalPrice", "settle")):
+            if row.get(ours) is None:
+                continue
+            if meta.get(theirs) is None:
+                print(f"{rec.stem}: {theirs} not posted yet")
+                continue
+            d = float(row[ours]) - float(meta[theirs])
+            diffs.append(abs(d))
+            source = row.get("strike_source" if ours == "strike" else "settlement_source")
+            print(f"{rec.stem}: {label}={row[ours]:.6f} [{source}] {theirs}={meta[theirs]:.6f} diff={d:+.6f}")
     if diffs:
         print(f"n={len(diffs)} exact={sum(d < 1e-6 for d in diffs)} max|diff|={max(diffs):.6f}")
     return 0
