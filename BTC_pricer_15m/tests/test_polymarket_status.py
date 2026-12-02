@@ -27,6 +27,35 @@ def _reset_status_cache(monkeypatch) -> None:
     monkeypatch.setattr(polymarket_status, "_last_empirical_slug", None)
 
 
+@pytest.mark.parametrize(
+    ("up_book", "down_book", "reads_healthy", "reason"),
+    [
+        # decided market seen live 2026-12-02: one-sided mirrored books, CLOB fine
+        ({"bids": [], "asks": [{"price": "0.001", "size": "50"}]},
+         {"bids": [{"price": "0.999", "size": "50"}], "asks": []}, True, "CLOB books one-sided"),
+        ({"bids": [], "asks": []}, {"bids": [], "asks": []}, False, "CLOB books are empty"),
+    ],
+)
+def test_one_sided_books_are_not_a_reads_outage(monkeypatch, up_book, down_book, reads_healthy, reason) -> None:
+    market = {"acceptingOrders": True, "enableOrderBook": True,
+              "clobTokenIds": '["u", "d"]', "outcomes": '["Up", "Down"]'}
+
+    def _get(url, params=None, **kwargs):
+        if url == polymarket_status.GAMMA_MARKETS_URL:
+            return _Resp([market])
+        if url == polymarket_status.CLOB_BOOK_URL:
+            return _Resp(up_book if params["token_id"] == "u" else down_book)
+        ok = _Resp({})  # /ok
+        ok.status_code = 200
+        return ok
+
+    monkeypatch.setattr(polymarket_status._SESSION, "get", _get)
+    polymarket_status.reset_reads_cache()
+    health = polymarket_status._empirical_clob_health()
+    assert (health.healthy, health.reason) == (False, reason)  # never enough to override maintenance
+    assert polymarket_status.clob_reads_healthy(force_refresh=True)[0] is reads_healthy
+
+
 def test_trader_polymarket_status_fails_closed_on_cold_fetch_failure(monkeypatch) -> None:
     def _raise(*args, **kwargs):
         raise polymarket_status.requests.RequestException("simulated status outage")

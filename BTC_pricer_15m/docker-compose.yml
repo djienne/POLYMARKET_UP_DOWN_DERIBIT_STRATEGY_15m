@@ -55,7 +55,7 @@ services:
     depends_on:
       redis:
         condition: service_healthy
-    cpus: 0.1
+    cpus: 0.5
     # Light spot-price daemon (~115 MB idle); 384 MB gives 3x headroom.
     mem_limit: 384m
     memswap_limit: 384m
@@ -229,7 +229,7 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-    cpus: 0.1
+    cpus: 0.5
     # Single live trader, very light (~75 MB); 768 MB is ample.
     mem_limit: 768m
     memswap_limit: 768m

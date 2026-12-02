@@ -456,13 +456,14 @@ class SharedDataFeed:
         if up_id:
             if up_snap and up_snap.best_bid > 0 and up_snap.best_ask > 0:
                 prob_up = (up_snap.best_bid + up_snap.best_ask) / 2
-            elif up_snap:
+            elif up_snap and up_snap.best_bid <= 0 and up_snap.best_ask <= 0:
+                # one-sided books (decided market) also land here via the Gamma price; not worth a warning
                 log.warning(f"UP order book empty: bid={up_snap.best_bid} ask={up_snap.best_ask}")
 
         if down_id:
             if down_snap and down_snap.best_bid > 0 and down_snap.best_ask > 0:
                 prob_down = (down_snap.best_bid + down_snap.best_ask) / 2
-            elif down_snap:
+            elif down_snap and down_snap.best_bid <= 0 and down_snap.best_ask <= 0:
                 log.warning(f"DOWN order book empty: bid={down_snap.best_bid} ask={down_snap.best_ask}")
 
         up_snap_delayed = clone_order_book(up_snap)
