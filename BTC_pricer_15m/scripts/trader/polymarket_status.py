@@ -238,13 +238,11 @@ def _empirical_clob_health() -> ClobHealth:
         books.append(book)
 
     if not any(_has_usable_mid(book) for book in books):
-        # A decided market leaves both books one-sided (UP bid 0.999 only, DOWN ask
-        # 0.001 only): the CLOB is up, there is just no mid. That is not "healthy"
-        # enough to override a maintenance flag, but it is not an outage either;
-        # calling it "empty" made the reads probe log ~4,700 fake outages a month.
-        if any(_best_bid_ask(book) != (None, None) for book in books):
-            return ClobHealth(False, "CLOB books one-sided", slug, accepting_orders, enable_order_book)
-        return ClobHealth(False, "CLOB books are empty", slug, accepting_orders, enable_order_book)
+        # Decided market: books one-sided (bids only / asks only). The CLOB is up, so the
+        # reads probe must not call it an outage; with no mid it still can't override maintenance.
+        one_sided = any(_best_bid_ask(book) != (None, None) for book in books)
+        reason = "CLOB books one-sided" if one_sided else "CLOB books are empty"
+        return ClobHealth(False, reason, slug, accepting_orders, enable_order_book)
     return ClobHealth(True, "live CLOB books reachable", slug, accepting_orders, enable_order_book)
 
 
