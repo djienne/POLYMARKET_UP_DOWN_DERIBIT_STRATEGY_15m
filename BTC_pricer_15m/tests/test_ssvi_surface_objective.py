@@ -216,6 +216,28 @@ class TestDeferredWarmStart:
         assert per_slice.fit_calls == len(slices)
         assert r3.success
 
+    def test_periodic_full_refit_survives_across_calibration_calls(self):
+        # Production fits through fit_ssvi_surface_for_ttm once per cycle; the
+        # count must persist across those calls (a fitter per call never re-fit).
+        from btc_pricer.cli.common import fit_ssvi_surface_for_ttm
+        from btc_pricer.config import Config
+
+        config = Config()
+        config.ssvi_surface.defer_per_slice_fits = True
+        config.ssvi_surface.full_refit_every_n = 2
+        surface = _test_surface()
+        slices = _make_synthetic_slices(surface, noise=0.001)
+        methods = [
+            fit_ssvi_surface_for_ttm(
+                None, config, surface.ttms[0], options_by_expiry={"stub": []},
+                warm_start_surface_params=surface,
+                precomputed_fingerprint="fp", precomputed_slices=slices,
+            ).fit_method
+            for _ in range(3)
+        ]
+        assert methods[:2] == ["warm_start_deferred"] * 2
+        assert methods[2] != "warm_start_deferred"
+
     def test_degraded_warm_params_rejected(self):
         surface = _test_surface()
         slices = _make_synthetic_slices(surface, noise=0.001)

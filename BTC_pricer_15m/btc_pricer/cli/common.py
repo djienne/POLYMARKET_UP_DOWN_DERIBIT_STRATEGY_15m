@@ -906,6 +906,25 @@ def _collect_surface_slices(
     return slices
 
 
+_surface_fitter_slot: Tuple[Optional[Config], Optional[SSVISurfaceFitter]] = (None, None)
+
+
+def _shared_surface_fitter(config: Config) -> SSVISurfaceFitter:
+    """One surface fitter per Config object, reused across calls.
+
+    The fitter counts accepted deferred warm fits to force a full re-fit every
+    ``full_refit_every_n``; a fresh fitter per call reset that count to zero, so
+    the periodic re-fit never ran (0 of 10,196 live fits, 2026-12-02). One slot:
+    a new Config (CLI one-shot, tests) simply starts a new count.
+    """
+    global _surface_fitter_slot
+    cached_config, fitter = _surface_fitter_slot
+    if cached_config is not config:
+        fitter = create_ssvi_surface_fitter(config)
+        _surface_fitter_slot = (config, fitter)
+    return fitter
+
+
 def fingerprint_filtered_ssvi_surface(
     options_by_expiry: Dict,
     config: Config,
@@ -974,7 +993,7 @@ def fit_ssvi_surface_for_ttm(
         )
         return None
 
-    surface_fitter = create_ssvi_surface_fitter(config)
+    surface_fitter = _shared_surface_fitter(config)
     # Per-slice fits are memoized by expiry name across the retry cascade —
     # the attempts share expiries and the underlying data is identical within
     # one tick, so re-fitting them per attempt was pure waste.
