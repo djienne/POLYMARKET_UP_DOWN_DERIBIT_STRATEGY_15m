@@ -229,7 +229,7 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-    cpus: 0.2
+    cpus: 0.5
     # Single live trader, very light (~75 MB); 768 MB is ample.
     mem_limit: 768m
     memswap_limit: 768m
