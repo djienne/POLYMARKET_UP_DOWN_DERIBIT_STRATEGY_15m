@@ -37,7 +37,8 @@ if (!(Test-Path -LiteralPath .\POLYMARKET_STREAMING_DASHBOARD_15m\.env)) {
 python .\POLYMARKET_STREAMING_DASHBOARD_15m\manage.py start
 ```
 
-Open the dashboard at [localhost:5175](http://127.0.0.1:5175).
+This starts the Docker stack. The dashboard has no container; `manage.py start --native`
+runs it natively at [localhost:5175](http://127.0.0.1:5175).
 Keep credentials in local `.env` files and runtime/account data out of Git.
 
 Root `manage.py start` and `manage.py restart` include the real-money live trader.

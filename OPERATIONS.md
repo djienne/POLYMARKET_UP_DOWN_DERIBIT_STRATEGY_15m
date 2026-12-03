@@ -14,24 +14,14 @@ python .\manage.py logs live --tail 120
 
 Root `start` and `restart` explicitly include real-money `live` and the
 `local-live` profile. `stop` records stopped live intent before stopping the
-supervisor and remaining services. The dashboard is [localhost:5175](http://127.0.0.1:5175);
-container port 8798 is its backend, not a separately published host port.
-`dashboard` and `docker-logs` are off by default (compose profile `dashboard`,
-since 2026-11-10): a plain `docker compose up -d` or `restart_all.bat` skips
-them and the container watchdog does not revive them. Root `start`/`restart` and
-the dashboard-folder `start`/`restart` include them only with `--dashboard`
-(`--native`/`--no-grid` run the dashboard natively, as before).
-
-If the host URL fails despite a healthy container, compare `/api/health` inside
-the container and from a sibling service with the same request from Windows.
-An internal HTTP 200 does not verify Docker Desktop's published port. Recreate
-the dashboard to restore that mapping before considering an engine-wide restart,
-which would also interrupt other projects. Keep the localhost-only binding.
+supervisor and remaining services. There is no dashboard container: `dashboard` and `docker-logs` were removed on
+2026-12-03 (user). The dashboard-folder `manage.py start --native` (or
+`--no-grid`) runs the dashboard natively on [localhost:5175](http://127.0.0.1:5175).
 
 ## Services and stop intent
 
 [`scripts/stack_services.py`](BTC_pricer_15m/scripts/stack_services.py) defines
-the eight services and their dependency order:
+the six services and their dependency order:
 
 | Service | Purpose |
 |---|---|
@@ -40,8 +30,6 @@ the eight services and their dependency order:
 | `calc` | Contract-aware probability estimates and market lifecycle |
 | `grid` | 1296 paper parameter combinations in the current experiment |
 | `live` | One real-money trader; enabled through `local-live` |
-| `docker-logs` | Internal adapter exposing only fixed-grid model log lines |
-| `dashboard` | FastAPI and built React UI; results/config are read-only |
 | `watchdog` | Recovery of stopped containers in dependency order |
 
 The watchdog has `restart: always`; other workers use `unless-stopped`.

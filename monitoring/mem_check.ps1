@@ -11,13 +11,13 @@ $csv  = Join-Path $here "mem_samples.csv"
 $targets = @(
   # 15m stack
   "btc_pricer_15m_redis","btc_pricer_15m_spot","btc_pricer_15m_calc",
-  "btc_pricer_15m_grid","btc_pricer_15m_live","polymarket_dashboard_15m",
+  "btc_pricer_15m_grid","btc_pricer_15m_live",
   # 5m stack
   "btc_pricer_5m_redis","btc_pricer_5m_spot","btc_pricer_5m_calc",
-  "btc_pricer_5m_grid","btc_pricer_5m_live","polymarket_dashboard_5m",
+  "btc_pricer_5m_grid","btc_pricer_5m_live",
   # 1d stack (well-provisioned; watch for slow creep)
   "polymarket-1d-redis","polymarket-1d-calc","polymarket-1d-paper",
-  "polymarket-1d-dashboard","polymarket-1d-live",
+  "polymarket-1d-live",
   # INTERMARKET family (fleet -- monitored)
   "INTERMARKET","INTERMARKET_DXY","INTERMARKET_M2","INTERMARKET_NDX","INTERMARKET_SP500"
 )

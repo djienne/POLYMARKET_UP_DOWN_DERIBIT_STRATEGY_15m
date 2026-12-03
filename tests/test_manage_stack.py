@@ -32,7 +32,7 @@ def test_root_stop_persists_intent_then_stops_complete_stack(tmp_path, monkeypat
     monkeypatch.setattr(ops, "_compose", compose)
     assert ops.cmd_stop(Namespace()) == 0
     assert calls[0][0:2] == ("stop", "watchdog")
-    assert set(calls[0][1:]) == {"redis", "spot", "calc", "grid", "live", "docker-logs", "dashboard", "watchdog"}
+    assert set(calls[0][1:]) == {"redis", "spot", "calc", "grid", "live", "watchdog"}
 
 
 def test_root_start_cannot_acknowledge_a_safety_stop_implicitly(tmp_path, monkeypatch):
@@ -44,7 +44,6 @@ def test_root_start_cannot_acknowledge_a_safety_stop_implicitly(tmp_path, monkey
     assert calls == []
     assert ops.cmd_start(Namespace(build=False, acknowledge_safety_stop=True)) == 0
     assert desired_live_running(tmp_path / "results")
-    # Dashboard services are opt-in: absent by default, included with --dashboard.
     assert set(calls[0][2:]) == {"redis", "spot", "calc", "grid", "live", "watchdog"}
-    assert ops.cmd_restart(Namespace(build=False, acknowledge_safety_stop=False, dashboard=True)) == 0
-    assert set(calls[1][3:]) == {"redis", "spot", "calc", "grid", "live", "docker-logs", "dashboard", "watchdog"}
+    assert ops.cmd_restart(Namespace(build=False, acknowledge_safety_stop=False)) == 0
+    assert set(calls[1][3:]) == {"redis", "spot", "calc", "grid", "live", "watchdog"}

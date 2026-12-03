@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parent
 FREQTRADE_ROOT = ROOT.parent
 BOT_ROOT = FREQTRADE_ROOT / "BTC_pricer_15m"
 sys.path.insert(0, str(BOT_ROOT))
-from scripts.stack_services import DASHBOARD_SERVICES, SERVICE_CONTAINERS, STACK_SERVICES, STOP_SERVICES
+from scripts.stack_services import SERVICE_CONTAINERS, STACK_SERVICES, STOP_SERVICES
 BACKEND_DIR = ROOT / "backend"
 FRONTEND_DIR = ROOT / "frontend"
 RUNTIME_DIR = ROOT / "runtime"
@@ -334,22 +334,13 @@ def start(args: argparse.Namespace) -> int:
         log(f"done. Dashboard: http://127.0.0.1:{FRONTEND_PORT}  (backend API: :{BACKEND_PORT})", prefix="start")
         return 0 if ok else 1
 
-    # Default: the Docker stack; the dashboard is opt-in (--dashboard).
-    dashboard = getattr(args, "dashboard", False)
-    services = [s for s in ALL_START_SERVICES if dashboard or s not in DASHBOARD_SERVICES]
+    # Default: the Docker stack only. The dashboard container was removed on
+    # 2026-12-03 (user); --native or --no-grid still runs the dashboard natively.
+    services = list(ALL_START_SERVICES)
     log(f"docker compose up -d {' '.join(services)} ...", prefix="start")
     docker_compose(["up", "-d", *services], prefix="start", warn_only=True)
-    if not dashboard:
-        log("done. Dashboard is off by default (--dashboard or --native starts it).", prefix="start")
-        return 0
-    ok = wait_for_port(FRONTEND_PORT, timeout_s=60)
-    if not ok:
-        log(
-            f"dashboard did not start on :{FRONTEND_PORT}; check: docker logs polymarket_dashboard_15m",
-            prefix="start",
-        )
-    log(f"done. Dashboard: http://127.0.0.1:{FRONTEND_PORT}", prefix="start")
-    return 0 if ok else 1
+    log("done. No dashboard (--native or --no-grid runs it natively).", prefix="start")
+    return 0
 
 
 def wait_for_port(port: int, *, timeout_s: float) -> bool:
@@ -369,12 +360,8 @@ def stop(args: argparse.Namespace) -> int:
     stop_port(FRONTEND_PORT, "frontend")
     set_maintenance_marker("dashboard manage.py stop", prefix="stop")
     if not args.no_grid:
-        log("docker compose stop watchdog dashboard grid calc redis ...", prefix="stop")
+        log(f"docker compose stop {' '.join(ALL_STOP_SERVICES)} ...", prefix="stop")
         docker_compose(["stop", *ALL_STOP_SERVICES], prefix="stop", warn_only=True)
-    else:
-        # --no-grid: also stop the dashboard container if it's running. The
-        # watchdog goes too, else it would restart the dashboard behind us.
-        docker_compose(["stop", "watchdog", "dashboard"], prefix="stop", warn_only=True)
     log("done. Live trading was not touched.", prefix="stop")
     return 0
 
@@ -382,7 +369,7 @@ def stop(args: argparse.Namespace) -> int:
 def restart(args: argparse.Namespace) -> int:
     stop_args = argparse.Namespace(no_grid=args.no_grid)
     start_args = argparse.Namespace(
-        no_grid=args.no_grid, native=getattr(args, "native", False), dashboard=getattr(args, "dashboard", False)
+        no_grid=args.no_grid, native=getattr(args, "native", False)
     )
     stop(stop_args)
     time.sleep(2.0)
@@ -431,20 +418,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Manage the Polymarket dashboard and bot helpers.")
     sub = parser.add_subparsers(dest="command")
 
-    p_start = sub.add_parser("start", help="Start the dry-run stack in Docker (dashboard is opt-in).")
+    p_start = sub.add_parser("start", help="Start the dry-run stack in Docker (no dashboard container).")
     p_start.add_argument("--no-grid", action="store_true", help="Start only dashboard (native backend/frontend).")
-    p_start.add_argument("--native", action="store_true", help="Run dashboard as native processes instead of Docker container.")
-    p_start.add_argument("--dashboard", action="store_true", help="Also start the dashboard container (+ docker-logs).")
+    p_start.add_argument("--native", action="store_true", help="Also run the dashboard as native processes.")
     p_start.set_defaults(func=start)
 
     p_stop = sub.add_parser("stop", help="Stop dashboard and dry-run stack. Live trading is untouched.")
-    p_stop.add_argument("--no-grid", action="store_true", help="Stop only dashboard (native + container).")
+    p_stop.add_argument("--no-grid", action="store_true", help="Stop only the native dashboard.")
     p_stop.set_defaults(func=stop)
 
     p_restart = sub.add_parser("restart", help="Restart dashboard/dry-run stack.")
     p_restart.add_argument("--no-grid", action="store_true", help="Restart only dashboard.")
-    p_restart.add_argument("--native", action="store_true", help="Run dashboard as native processes instead of Docker container.")
-    p_restart.add_argument("--dashboard", action="store_true", help="Also start the dashboard container (+ docker-logs).")
+    p_restart.add_argument("--native", action="store_true", help="Also run the dashboard as native processes.")
     p_restart.set_defaults(func=restart)
 
     p_status = sub.add_parser("status", help="Show dashboard, dry-run stack, and live-switch status.")

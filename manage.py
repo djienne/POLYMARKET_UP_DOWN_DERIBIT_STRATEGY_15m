@@ -15,8 +15,6 @@ import platform
 import subprocess
 import sys
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 
@@ -24,14 +22,12 @@ ROOT = Path(__file__).resolve().parent
 STACK_DIR = ROOT / "BTC_pricer_15m"
 sys.path.insert(0, str(STACK_DIR))
 from scripts.live_runtime_state import prepare_live_start, set_live_desired
-from scripts.stack_services import DASHBOARD_SERVICES, STACK_SERVICES, STOP_SERVICES
+from scripts.stack_services import STACK_SERVICES, STOP_SERVICES
 
 SERVICES = STACK_SERVICES
 # Watchdog stops first: it is the supervisor, and leaving it running while the
 # rest go down would have it racing the shutdown.
 STOP_ORDER = STOP_SERVICES
-DASHBOARD_HEALTH_URL = "http://127.0.0.1:5175/api/health"
-DASHBOARD_BOOTSTRAP_URL = "http://127.0.0.1:5175/api/bootstrap"
 
 # Tells the liveness watchdog (BTC_pricer_15m/scripts/stack_liveness.py) that
 # this stop was deliberate, so it does not immediately restart what we just
@@ -157,9 +153,8 @@ def cmd_start(args: argparse.Namespace) -> int:
     return _compose(*compose_args).returncode
 
 
-def _start_services(args: argparse.Namespace) -> list[str]:
-    """Every service, minus the opt-in dashboard ones unless --dashboard."""
-    return [s for s in SERVICES if getattr(args, "dashboard", False) or s not in DASHBOARD_SERVICES]
+def _start_services(_args: argparse.Namespace) -> list[str]:
+    return list(SERVICES)
 
 
 def cmd_restart(args: argparse.Namespace) -> int:
@@ -203,48 +198,17 @@ def cmd_logs(args: argparse.Namespace) -> int:
     return _compose(*compose_args).returncode
 
 
-def _get_json(url: str, timeout_s: float = 3.0) -> dict | None:
-    try:
-        with urllib.request.urlopen(url, timeout=timeout_s) as response:
-            return json.loads(response.read().decode("utf-8"))
-    except (OSError, urllib.error.URLError, json.JSONDecodeError):
-        return None
-
-
-def cmd_doctor(_args: argparse.Namespace) -> int:
-    status = cmd_status(_args)
-    health = _get_json(DASHBOARD_HEALTH_URL)
-    bootstrap = _get_json(DASHBOARD_BOOTSTRAP_URL)
-    if health is None:
-        # Not a failure by itself: the dashboard is off unless started with --dashboard.
-        print("\ndashboard health: unavailable (off by default; `start --dashboard` enables it)")
-        return status
-    print(f"\ndashboard health: ok={health.get('ok')} mode={health.get('mode')} bot_live={health.get('bot_live')}")
-    live = (bootstrap or {}).get("liveness") or {}
-    if live:
-        print(
-            "liveness: "
-            f"bot_live={live.get('bot_live')} "
-            f"lock_exists={live.get('lock_exists')} "
-            f"age_s={live.get('terminal_age_s')} "
-            f"location={live.get('execution_label') or live.get('execution_location')}"
-        )
-    return status
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Manage the local 15m Docker stack")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    start = sub.add_parser("start", help="Start the complete local stack, including live (dashboard is opt-in)")
+    start = sub.add_parser("start", help="Start the complete local stack, including live")
     start.add_argument("--build", action="store_true", help="Build images before starting")
-    start.add_argument("--dashboard", action="store_true", help="Also start the dashboard and docker-logs")
     start.add_argument("--acknowledge-safety-stop", action="store_true", help="Acknowledge a reviewed live watchdog diagnosis and resume")
     start.set_defaults(func=cmd_start)
 
     restart = sub.add_parser("restart", help="Force-recreate all local-live services")
     restart.add_argument("--build", action="store_true", help="Build images before restarting")
-    restart.add_argument("--dashboard", action="store_true", help="Also recreate the dashboard and docker-logs")
     restart.add_argument("--acknowledge-safety-stop", action="store_true", help="Acknowledge a reviewed live watchdog diagnosis and resume")
     restart.set_defaults(func=cmd_restart)
 

@@ -130,8 +130,8 @@ def test_recovery_rechecks_maintenance_before_any_start(runtime):
     assert not calls
 
 
-def test_opt_in_dashboard_containers_are_never_revived():
-    # Absent (compose profile "dashboard" not enabled) must not count as down.
+def test_removed_dashboard_containers_are_never_revived():
+    # The dashboard containers were removed (2026-12-03); absent must not count as down.
     down = watchdog.stopped_containers({})
     assert "polymarket_dashboard_15m" not in down
     assert "polymarket_15m_docker_logs" not in down
