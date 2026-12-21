@@ -125,6 +125,7 @@ class GridConfig:
     market_scan_interval_seconds: int = 30  # How often to scan for new markets
     grace_period_seconds: int = 60      # Cooldown after TP/SL before re-entry
     paper_recheck_delay_seconds: float = 1.0
+    entry_event_wait_seconds: float = 0.0  # 0 = off; see SharedDataFeed._await_fresher_entry_event
     paper_delayed_book_slippage: float = 0.02
     paper_max_execution_entry_price: Optional[float] = None
     settlement_wait_seconds: int = 20
@@ -250,6 +251,7 @@ class GridConfig:
             min_value = 1 if name in {"market_scan_interval_seconds", "max_trade_pnls", "max_settled_market_ids"} else 0
             _validate_number_range(name, getattr(self, name), min_value=min_value)
         _validate_number_range("paper_recheck_delay_seconds", self.paper_recheck_delay_seconds, min_value=0)
+        _validate_number_range("entry_event_wait_seconds", self.entry_event_wait_seconds, min_value=0, max_value=2)
         _validate_number_range("grid_entry_confirm_seconds", self.grid_entry_confirm_seconds, min_value=0)
         _validate_number_range("paper_delayed_book_slippage", self.paper_delayed_book_slippage, min_value=0)
         if self.paper_max_execution_entry_price is not None:

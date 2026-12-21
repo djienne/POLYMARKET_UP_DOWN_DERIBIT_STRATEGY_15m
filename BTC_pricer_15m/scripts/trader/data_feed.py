@@ -1040,6 +1040,7 @@ class SharedDataFeed:
             if self._hybrid_broker is not None:
                 self._hybrid_broker.poll_inbox()  # include arrivals during delayed-book work even without push IPC
             fresh_event = self._hybrid_broker.latest_for_market(self._current_market_id, max_age_s=2.0) if self._hybrid_broker is not None else None
+            fresh_event = self._await_fresher_entry_event(fresh_event, contract, start_utc, end_utc)
             latest_event = fresh_event
             prob_source = ""
             self._latest_entry_signals = ()
@@ -1271,6 +1272,35 @@ class SharedDataFeed:
             if not valid:
                 tick_result = replace(tick_result, entry_signals=(), entry_signal_index={})
         return tick_result
+
+    # Wait when the newest event's spot is older than the 2 s entry limit minus
+    # the time left for signals and the check itself.
+    _ENTRY_EVENT_WAIT_AGE_S = 1.8
+
+    def _await_fresher_entry_event(self, event, contract, start_utc, end_utc):
+        """Opt-in (entry_event_wait_seconds): inside the entry window, wait briefly
+        for the next calibration event instead of judging one that is about to
+        expire. Measured 2026-12-21: events publish at spot age p50 1.35 s every
+        ~1.1 s, so a tick at a random phase finds the newest one over 2 s old
+        30-45% of the time. Cost: the books fetched before this point age by up to
+        the wait. With no newer event the tick is unchanged and fails as stale.
+        """
+        wait_s = float(getattr(self.config, "entry_event_wait_seconds", 0.0) or 0.0)
+        if (wait_s <= 0 or event is None or self._hybrid_broker is None
+                or getattr(event, "schema_version", 1) < 5 or event.payoff_kind != contract.payoff_kind
+                or start_utc is None or end_utc is None):
+            return event
+        now = datetime.now(timezone.utc)
+        if ((now - start_utc).total_seconds() < self.config.no_trade_first_seconds
+                or (end_utc - now).total_seconds() <= self.config.no_trade_last_seconds):
+            return event  # exits and blocked minutes keep the unchanged tick timing
+        try:
+            age = (now - datetime.fromisoformat(event.probability_spot_observed_at_iso)).total_seconds()
+        except (TypeError, ValueError):
+            return event
+        if age <= self._ENTRY_EVENT_WAIT_AGE_S:
+            return event
+        return self._hybrid_broker.wait_for_newer(self._current_market_id, event.event_id, wait_s) or event
 
     def next_sleep(self) -> float:
         """Pace active work normally and avoid spinning on expired/discovery waits."""

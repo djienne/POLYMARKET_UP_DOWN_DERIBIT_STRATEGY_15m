@@ -358,6 +358,7 @@ class HybridCalibrationBroker:
         self.worker_terminal_path = self.results_dir / "terminal_data.vps_local.json"
 
         self._lock = threading.Lock()
+        self._arrived = threading.Condition(self._lock)  # notified on each accepted event
         self._stop = threading.Event()
         self._worker_thread: Optional[threading.Thread] = None
         self._current_context: Optional[MarketContext] = None
@@ -532,6 +533,22 @@ class HybridCalibrationBroker:
                 return None
             return (int(time.time() * 1000) - received_ms) / 1000.0
 
+    def wait_for_newer(self, market_id: str, event_id: str, timeout_s: float) -> Optional[CalibrationEvent]:
+        """Wait up to `timeout_s` for an event newer than `event_id`; return the newest.
+
+        Only the Redis push listener delivers events while the tick blocks, so
+        without it this returns at once (file inboxes need poll_inbox()).
+        """
+        deadline = time.monotonic() + max(0.0, timeout_s)
+        with self._arrived:
+            while self._push_listener is not None and not self._stop.is_set():
+                event = self._latest_by_market.get(market_id)
+                remaining = deadline - time.monotonic()
+                if (event is not None and event.event_id != event_id) or remaining <= 0:
+                    break
+                self._arrived.wait(remaining)
+            return self._latest_by_market.get(market_id)
+
     def latest_barrier_for_market(
         self,
         market_id: str,
@@ -609,6 +626,7 @@ class HybridCalibrationBroker:
                 )
             self._latest_by_market[event.market_id] = event
             self._received_ms_by_market[event.market_id] = now_ms
+            self._arrived.notify_all()
             if ctx is not None and ctx.market_id == event.market_id:
                 self._apply_event_locked(event)
             return True

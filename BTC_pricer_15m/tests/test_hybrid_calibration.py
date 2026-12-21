@@ -929,3 +929,61 @@ def test_broker_latest_barrier_for_market_returns_none_when_no_event(tmp_path: P
         producer_skew_tolerance_ms=10**18,
     )
     assert broker.latest_barrier_for_market("never-published") is None
+
+
+def test_wait_for_newer_wakes_on_publish_times_out_and_needs_push(tmp_path: Path) -> None:
+    import threading
+    import time as _time
+
+    broker = HybridCalibrationBroker(results_dir=tmp_path, enable_local_worker=False,
+                                     producer_skew_tolerance_ms=10**18)
+    first = _make_event("m", 1000, suffix="first")
+    second = _make_event("m", 2000, suffix="second")
+    assert broker.publish(first) is True
+    # No push listener: nothing can arrive while the tick blocks, so no wait.
+    started = _time.monotonic()
+    assert broker.wait_for_newer("m", first.event_id, 1.0) is first
+    assert _time.monotonic() - started < 0.05
+    broker._push_listener = object()
+    started = _time.monotonic()
+    assert broker.wait_for_newer("m", first.event_id, 0.05) is first
+    assert 0.04 <= _time.monotonic() - started < 0.5
+    timer = threading.Timer(0.05, broker.publish, args=(second,))
+    timer.start()
+    started = _time.monotonic()
+    assert broker.wait_for_newer("m", first.event_id, 2.0) is second
+    assert _time.monotonic() - started < 1.0
+    timer.join()
+
+
+def test_entry_event_wait_only_for_stale_events_inside_entry_window() -> None:
+    from datetime import timedelta
+    from types import SimpleNamespace
+
+    from scripts.trader.data_feed import SharedDataFeed
+
+    now = datetime.now(timezone.utc)
+    calls = []
+    newer = object()
+    feed = object.__new__(SharedDataFeed)
+    feed._current_market_id = "m"
+    feed._hybrid_broker = SimpleNamespace(wait_for_newer=lambda *a: calls.append(a) or newer)
+    feed.config = SimpleNamespace(entry_event_wait_seconds=1.0, no_trade_first_seconds=300,
+                                  no_trade_last_seconds=180)
+    contract = SimpleNamespace(payoff_kind="chainlink_twap_60s")
+
+    def event(spot_age_s):
+        return SimpleNamespace(schema_version=5, payoff_kind="chainlink_twap_60s", event_id="e1",
+                               probability_spot_observed_at_iso=(now - timedelta(seconds=spot_age_s)).isoformat())
+
+    start, end = now - timedelta(seconds=400), now + timedelta(seconds=500)
+    stale, fresh = event(1.9), event(1.2)
+    assert feed._await_fresher_entry_event(stale, contract, start, end) is newer
+    assert calls == [("m", "e1", 1.0)]
+    assert feed._await_fresher_entry_event(fresh, contract, start, end) is fresh
+    # Blocked first 300 s / last 180 s: exits keep the unchanged timing.
+    assert feed._await_fresher_entry_event(stale, contract, now - timedelta(seconds=100), end) is stale
+    assert feed._await_fresher_entry_event(stale, contract, start, now + timedelta(seconds=100)) is stale
+    feed.config.entry_event_wait_seconds = 0.0
+    assert feed._await_fresher_entry_event(stale, contract, start, end) is stale
+    assert len(calls) == 1
