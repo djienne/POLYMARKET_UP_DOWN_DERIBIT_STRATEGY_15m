@@ -1,4 +1,5 @@
 import asyncio
+import socket
 from datetime import datetime, timezone
 
 import pytest
@@ -7,6 +8,21 @@ from scripts.trader.config import DEFAULT_DRY_RUN_FRICTION_PCT, GridConfig, Inst
 from scripts.trader.data_feed import TickData
 from scripts.trader.order_book import OrderBookSnapshot, clone_order_book
 from scripts.trader.trader import PaperInstance
+
+
+_real_getaddrinfo = socket.getaddrinfo
+
+
+def _getaddrinfo_without_production_redis(host, *args, **kwargs):
+    """Every default Redis URL names the compose service ``redis``. On the stack's network
+    a synthetic calibration from a test would reach the running traders."""
+    if host in ("redis", b"redis"):
+        raise socket.gaierror(socket.EAI_NONAME, "production redis is blocked in tests")
+    return _real_getaddrinfo(host, *args, **kwargs)
+
+
+# Set at import, not in a fixture: background threads can outlive a test and reconnect.
+socket.getaddrinfo = _getaddrinfo_without_production_redis
 
 
 @pytest.fixture(autouse=True)

@@ -4,6 +4,9 @@ import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
+import redis
+
 from scripts.trader.calc_daemon import CalcConfig
 from scripts.trader.config import GridConfig, TraderConfig
 from scripts.trader.hybrid_calibration import CalibrationEvent, MarketContext
@@ -382,3 +385,8 @@ def test_spot_daemon_stream_never_falls_back_to_calc_calibration_stream(tmp_path
     cfg = SpotDaemonConfig.from_file(cfg_path)
     assert cfg.stream == DEFAULT_STREAM != "market.calibration"
     assert cfg.redis_url == "redis://redis:6379/0"  # the shared Redis URL is still inherited
+
+
+def test_production_redis_is_unreachable_from_tests():
+    with pytest.raises(redis.exceptions.ConnectionError, match="blocked in tests"):
+        redis.Redis.from_url("redis://redis:6379/0").ping()
