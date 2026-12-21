@@ -211,9 +211,6 @@ grid:
   no_trade_first_seconds: 300
   no_trade_last_seconds: 180
   paper_recheck_delay_seconds: 1.0
-  # Paper trial (2026-12-21, 8cb4c9a): inside entry windows, wait up to 1 s for
-  # the next calc event when the newest one's spot is >1.8 s old. Live stays off.
-  entry_event_wait_seconds: 1.0
   paper_delayed_book_slippage: 0.02
   # Hold a staged grid entry this many wall-clock seconds before committing the
   # paper fill, then drop it if the CLOB taker-health flag went unhealthy in the

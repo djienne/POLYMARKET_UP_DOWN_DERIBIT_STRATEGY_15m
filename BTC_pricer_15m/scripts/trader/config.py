@@ -125,7 +125,9 @@ class GridConfig:
     market_scan_interval_seconds: int = 30  # How often to scan for new markets
     grace_period_seconds: int = 60      # Cooldown after TP/SL before re-entry
     paper_recheck_delay_seconds: float = 1.0
-    entry_event_wait_seconds: float = 0.0  # 0 = off; see SharedDataFeed._await_fresher_entry_event
+    # 0 = off; see SharedDataFeed._await_fresher_entry_event. NOT grid-only: the
+    # live trader also builds its SharedDataFeed from this grid section (main.py).
+    entry_event_wait_seconds: float = 0.0
     paper_delayed_book_slippage: float = 0.02
     paper_max_execution_entry_price: Optional[float] = None
     settlement_wait_seconds: int = 20
