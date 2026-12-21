@@ -1293,7 +1293,9 @@ class SharedDataFeed:
         now = datetime.now(timezone.utc)
         if ((now - start_utc).total_seconds() < self.config.no_trade_first_seconds
                 or (end_utc - now).total_seconds() <= self.config.no_trade_last_seconds):
-            return event  # exits and blocked minutes keep the unchanged tick timing
+            # Blocked minutes keep the unchanged tick timing. Inside the window the
+            # wait does not check open positions, so it also delays exit handling.
+            return event
         try:
             age = (now - datetime.fromisoformat(event.probability_spot_observed_at_iso)).total_seconds()
         except (TypeError, ValueError):
