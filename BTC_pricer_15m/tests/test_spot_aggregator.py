@@ -14,6 +14,7 @@ from scripts.trader.spot_aggregator import (
     CoinbaseWebSocketFeed,
     ExchangeWebSocketFeed,
     GeminiWebSocketFeed,
+    GmxChainlinkFeed,
     KrakenWebSocketFeed,
     SpotAggregator,
 )
@@ -285,3 +286,51 @@ class TestCalcDaemonSpotAggregator:
         assert event is not None
         assert event.spot_price == 97100.0
         assert event.spot_source == "polymarket_rtds"
+
+
+class TestChainlinkGap:
+    def test_gmx_message(self):
+        row = {"minPrice": "44600168378544436000000000000000000", "maxPrice": "44600168378544436000000000000000000"}
+        msg = {"ch": "prices", "originTs": 1797885512000, "data": {GmxChainlinkFeed.BTC_TOKEN: row}}
+        ts_ms, price = GmxChainlinkFeed()._parse_price_from_message(json.dumps(msg))
+        assert ts_ms == 1797885512000 and abs(price - 44600.168378544436) < 1e-6
+        assert GmxChainlinkFeed()._parse_price_from_message('{"op":"ack","channels":["prices"]}') is None
+
+    def _run(self, seconds, delay_s=2, reference=lambda t: 1.0008 * (80_000 + 5 * t)):
+        """Our median rises $5/s; the reference is 8 bp higher but arrives ``delay_s`` late."""
+        ref = MagicMock()
+        agg = SpotAggregator(enabled_feeds=[], rest_last_resort_enabled=False, reference_feed=ref)
+        gap = None
+        for t in range(seconds):
+            seen = t - delay_s
+            ref.get_latest_price_info.return_value = (
+                {"price": reference(seen), "source_timestamp_ms": seen * 1000} if seen >= 0 else None)
+            with patch("scripts.trader.spot_aggregator._now_ms", return_value=t * 1000):
+                gap = agg._chainlink_gap_bp(80_000 + 5 * t)
+        return agg, gap
+
+    def test_gap_is_time_aligned_despite_the_late_reference(self):
+        # Compared at arrival instead, the $10 move in 2 s would read about 6.7 bp.
+        assert self._run(120)[1] == 8.0
+
+    def test_no_gap_when_warming_up_stale_or_absurd(self):
+        assert self._run(30)[1] is None
+        assert self._run(120, reference=lambda t: 1.02 * (80_000 + 5 * t))[1] is None
+        agg, _ = self._run(120)
+        with patch("scripts.trader.spot_aggregator._now_ms", return_value=160_000):
+            assert agg._chainlink_gap_bp(80_600) is None  # last reference is 42 s old
+
+    def test_corrected_spot_keeps_exchange_timestamps_and_is_labelled(self):
+        agg = SpotAggregator(enabled_feeds=[], rest_last_resort_enabled=False)
+        now = int(time.time() * 1000)
+        for i, name in enumerate(("binance", "coinbase", "kraken")):
+            feed = MagicMock(is_healthy=True)
+            feed.get_latest_price.return_value = 80_000.0
+            feed.get_latest_price_info.return_value = {
+                "price": 80_000.0, "source_timestamp_ms": now - 100 * i, "received_at_ms": now}
+            agg._feeds[name] = feed
+        assert agg.get_aggregated_spot()[:2] == (80_000.0, "ws_median(binance,coinbase,kraken)")
+        agg._chainlink_gap_bp = lambda median: 8.0
+        price, source, details = agg.get_aggregated_spot()
+        assert abs(price - 80_064.0) < 1e-6 and source == "ws_median(binance,coinbase,kraken)+gmx"
+        assert details["source_timestamp_ms"] == now - 200 and details["ws_median_price"] == 80_000.0

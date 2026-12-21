@@ -22,7 +22,7 @@ import yaml
 
 from scripts.polymarket_btc_15m import _get_binance_rest_current_btc_price
 from scripts.trader.chainlink_feed import ChainlinkPriceFeed
-from scripts.trader.spot_aggregator import SpotAggregator
+from scripts.trader.spot_aggregator import GmxChainlinkFeed, SpotAggregator
 from scripts.trader.spot_ipc import (
     DEFAULT_CHANNEL,
     DEFAULT_LATEST_KEY,
@@ -133,6 +133,7 @@ class SpotDaemon:
             min_sources=config.ws_min_sources,
             rest_last_resort_enabled=config.rest_last_resort_enabled,
             rest_fallback_fn=_get_binance_rest_current_btc_price,
+            reference_feed=GmxChainlinkFeed() if config.ws_fallback_enabled else None,
         )
 
     def start(self) -> None:

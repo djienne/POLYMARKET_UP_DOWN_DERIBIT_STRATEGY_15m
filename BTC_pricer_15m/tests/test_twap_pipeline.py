@@ -350,6 +350,57 @@ def test_twap_threshold_is_the_exact_twap_at_window_start_with_no_fallback(monke
     assert locked["market"] == (58890.2226682325, "chainlink_twap", 0.0)
 
 
+def test_free_twap_barrier_needs_two_spaced_agreeing_reads_inside_the_window(monkeypatch):
+    import scripts.trader.calc_daemon as module
+    start = datetime(2026, 12, 21, 17, 0, tzinfo=timezone.utc)
+    clock = {"t": 0.0}
+    replies = []
+    calls = []
+    monkeypatch.setattr(module, "_utc_now", lambda: start + timedelta(seconds=clock["t"]))
+
+    def twap_open(start_dt):
+        calls.append(clock["t"])
+        price, server_s = replies.pop(0)
+        return price, int((start.timestamp() + server_s) * 1000)
+    pm = SimpleNamespace(twap_open=twap_open)
+    reads = {}
+
+    def at(t, price=None, server_s=None):
+        clock["t"] = t
+        replies[:] = [(price, t if server_s is None else server_s)]
+        return module._confirmed_twap_open(pm, start, reads)
+    assert at(20, 45_000.0) is None and calls == []          # too early: not even asked
+    assert at(31, 45_000.0, server_s=9) is None              # early value served from a cache
+    assert at(38, 45_010.0) is None                          # first valid read
+    assert at(39, 45_010.0) is None and calls[-1] == 38      # throttled
+    assert at(50, 45_010.0, server_s=38) is None             # same cached reply proves nothing
+    assert at(57, 45_012.0) is None                          # moved: start again
+    assert at(64, 45_012.0) is None                          # agrees, but only 7 s apart
+    assert at(70, 45_012.0) == 45_012.0
+    reads.clear()
+    assert at(301, 45_012.0) is None and calls[-1] == 70     # too late
+    assert at(100, 45_012.0) is None                         # next window starts from scratch
+    assert at(111, float("nan")) is None
+
+
+def test_mean_price_averages_seconds_and_live_refuses_the_corrected_spot():
+    from scripts.trader.single_trader import live_entry_spot_not_chainlink
+    from scripts.trader.spot_ipc import RedisSpotCache, SpotTick
+    def row(ms, price):
+        tick = SpotTick.create(price=price, source="ws_median(a,b,c)+gmx", sequence=1, source_timestamp_ms=ms)
+        return (f"{ms}-0".encode(), {b"payload": tick.to_json().encode()})
+    # A burst inside one second must weigh the same as a quiet second.
+    rows = [row(s * 1000, 80_000.0 if s % 2 else 80_010.0) for s in range(60)] + [row(59_000 + k, 80_000.0) for k in range(1, 50)]
+    cache = RedisSpotCache.__new__(RedisSpotCache)
+    cache.stream = "s"
+    cache._client = SimpleNamespace(xrange=lambda *args, **kwargs: rows)
+    assert cache.mean_price(0, 60_000) == (80_005.0, 60, ["ws_median+gmx"])
+    rows = rows[:10]
+    assert cache.mean_price(0, 60_000)[0] is None
+    assert live_entry_spot_not_chainlink(SimpleNamespace(require_chainlink_spot_for_entry=True),
+                                         SimpleNamespace(spot_source="ws_median(a,b,c)+gmx"))
+
+
 def test_same_price_post_fit_refresh_keeps_new_source_timestamp(tmp_path, monkeypatch):
     import scripts.trader.calc_daemon as module
     from scripts.trader.spot_ipc import SpotTick

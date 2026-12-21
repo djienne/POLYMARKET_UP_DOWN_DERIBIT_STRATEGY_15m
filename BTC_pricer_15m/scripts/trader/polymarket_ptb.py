@@ -168,6 +168,29 @@ class PolymarketPTB:
             print(f"PTB fetch error: {e}")
             return None
 
+    def twap_open(self, start_dt: datetime) -> tuple[float, int] | None:
+        """``(openPrice, server timestamp ms)`` of the Chainlink 60 s TWAP at ``start_dt``.
+
+        With ``twapEnabled`` the endpoint returns Polymarket's official priceToBeat
+        (40/40 markets equal to Gamma, 2026-12-21). Without it (``ptb_for_window``) it
+        returns an instantaneous price, $9 off at the median. Early values can still
+        move: the caller must confirm with a second, later read.
+        """
+        try:
+            r = self.session.get(
+                self.CRYPTO_PRICE_API,
+                params={"symbol": "BTC", "eventStartTime": _utc_z(start_dt), "variant": "fifteen",
+                        "endDate": _utc_z(start_dt + self.WINDOW_LENGTH),
+                        "twapEnabled": "true", "twapLookbackSeconds": "60"},
+                timeout=min(self.timeout, 4.0),  # called from the calc loop
+            )
+            r.raise_for_status()
+            data = r.json()
+            return float(data["openPrice"]), int(data["timestamp"])
+        except (requests.RequestException, ValueError, KeyError, TypeError) as e:
+            print(f"TWAP open fetch error: {e}")
+            return None
+
     def ptb_for_slug(self, slug: str) -> float | None:
         """Fetch the PTB for the 15-minute market identified by `slug`."""
         start_dt, end_dt = self.window_from_slug(slug)

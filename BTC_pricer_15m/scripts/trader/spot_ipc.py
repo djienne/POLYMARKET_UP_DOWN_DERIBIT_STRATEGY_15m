@@ -262,6 +262,27 @@ class RedisSpotCache:
             return None, None
         return float(best_tick.price), (best_tick.source_timestamp_ms - target_ms) / 1000.0
 
+    def mean_price(self, start_ms: int, end_ms: int) -> tuple[Optional[float], int, list[str]]:
+        """Mean of the last price in each second of [start, end): ``(mean, seconds, sources)``.
+
+        Seconds are receive time (stream IDs). None below 30 covered seconds.
+        """
+        try:
+            rows = self._client.xrange(self.stream, min=str(start_ms), max=str(end_ms - 1))
+            by_second: dict[int, float] = {}
+            sources: set[str] = set()
+            for message_id, fields in rows:
+                tick = SpotTick.from_json(fields.get(b"payload") or fields.get("payload"))
+                mid = message_id.decode() if isinstance(message_id, bytes) else str(message_id)
+                by_second[int(mid.split("-")[0]) // 1000] = float(tick.price)
+                sources.add("ws_median+gmx" if tick.source.endswith("+gmx") else tick.source.split("(")[0])
+        except Exception as exc:  # noqa: BLE001 - diagnostics must never stop pricing
+            log.debug("redis spot mean failed: %s", exc)
+            return None, 0, []
+        if len(by_second) < 30:
+            return None, len(by_second), sorted(sources)
+        return sum(by_second.values()) / len(by_second), len(by_second), sorted(sources)
+
     def twap_at(self, target_ms: int) -> Optional[float]:
         """Chainlink 60 s TWAP observed at exactly ``target_ms``, else None.
 

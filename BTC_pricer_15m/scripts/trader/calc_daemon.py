@@ -319,6 +319,48 @@ def _validate_captured_barrier(
     return (float(winning_price), winning_source, float(winning_offset))
 
 
+# Free TWAP barrier: reads at least this far apart (server time) must agree.
+TWAP_OPEN_CONFIRM_S: float = 10.0
+
+
+def _confirmed_twap_open(polymarket: PolymarketPTB, start_utc: datetime, reads: dict) -> Optional[float]:
+    """polymarket.com's TWAP openPrice once two spaced reads agree, else None (retry).
+
+    ``reads`` keeps the first read across calc loops. Only reads the server made
+    30-300 s into the window count, so one cached early value cannot confirm itself.
+    """
+    start_s = start_utc.timestamp()
+    now = _utc_now().timestamp()
+    if reads.get("start") != start_s:
+        reads.clear()
+        reads.update(start=start_s, next_at=0.0, first=None)
+    if (not POLYMARKET_FRESHNESS_MIN_S < now - start_s < POLYMARKET_CAPTURE_MAX_S) or now < reads["next_at"]:
+        return None
+    reads["next_at"] = now + 6.0  # the server caches ~10 s and answers 429 to fast polling
+    read = polymarket.twap_open(start_utc)
+    if read is None or not _is_sane_btc_price(read[0]) or read[1] / 1000.0 - start_s <= POLYMARKET_FRESHNESS_MIN_S:
+        return None
+    first = reads["first"]
+    if first is None or first[0] != read[0]:
+        if first is not None:
+            log.warning("TWAP openPrice moved $%.4f -> $%.4f; confirming again", first[0], read[0])
+        reads["first"] = read
+        return None
+    return read[0] if read[1] - first[1] >= TWAP_OPEN_CONFIRM_S * 1000 else None
+
+
+def _log_spot_basis_error(chainlink, start_utc: datetime, barrier: float) -> None:
+    """Measure our spot against the exact Chainlink 60 s TWAP at the window start."""
+    mean_fn = getattr(chainlink, "mean_price", None)
+    if not callable(mean_fn):
+        return
+    end_ms = int(start_utc.timestamp() * 1000)
+    mean, seconds, sources = mean_fn(end_ms - 60_000, end_ms)
+    if mean is not None:
+        log.info("spot vs Chainlink TWAP at %s: error_bp=%+.3f seconds=%d sources=%s",
+                 start_utc.isoformat(), (mean / barrier - 1.0) * 10_000, seconds, sources)
+
+
 def _capture_barrier(
     start_utc: datetime,
     chainlink: Optional[ChainlinkPriceFeed] = None,
@@ -500,12 +542,14 @@ def _resolve_active_market_context(
     chain_broken_markets: Optional[set] = None,
     polymarket: Optional[PolymarketPTB] = None,
     status: Optional[dict] = None,
+    twap_reads: Optional[dict] = None,
 ) -> Optional[MarketContext]:
     """Resolve the current active 15-minute market and its barrier.
 
     Preserve the captured reference per market. TWAP contracts require the exact
-    Chainlink 60 s TWAP at the window start (Polymarket's priceToBeat); neither an
-    instantaneous oracle point nor crypto-price openPrice is a substitute.
+    Chainlink 60 s TWAP at the window start (Polymarket's priceToBeat): from our own
+    feed, else polymarket.com's TWAP openPrice confirmed across ``twap_reads``. An
+    instantaneous oracle point or the non-TWAP openPrice is not a substitute.
     ``status`` distinguishes missing markets from unavailable reference inputs.
     """
 
@@ -551,10 +595,17 @@ def _resolve_active_market_context(
         barrier, source, offset_s = cached
     elif twap:
         # Polymarket's priceToBeat is exactly the Chainlink 60 s TWAP observed at the
-        # window start (261/261 vs Gamma). crypto-price openPrice is off by ~$15 on
-        # average, so there is no fallback: no exact point, no barrier, no entries.
+        # window start (261/261 vs Gamma). PolyBolt needs a paid Chainlink key since
+        # 2026-12-21; the fallback is the same number from polymarket.com. The plain
+        # openPrice (no twapEnabled) is ~$15 off and is never used here.
         value = chainlink.twap_at(int(start_utc.timestamp() * 1000)) if chainlink is not None else None
-        captured = _validate_captured_barrier(start_utc, value, "chainlink_twap", 0.0, "chainlink_twap") if value else None
+        origin = "chainlink_twap"
+        if not value and polymarket is not None and twap_reads is not None:
+            value = _confirmed_twap_open(polymarket, start_utc, twap_reads)
+            origin = "chainlink_twap, polymarket.com"
+        captured = _validate_captured_barrier(start_utc, value, "chainlink_twap", 0.0, origin) if value else None
+        if captured is not None:
+            _log_spot_basis_error(chainlink, start_utc, captured[0])
     else:
         captured = _capture_barrier(start_utc, chainlink=chainlink, archive=archive, polymarket=polymarket)
     if cached is None:
@@ -672,6 +723,7 @@ class CalcDaemon:
         self._entry_signal_params = self._load_signal_params()
         # Per-market PTB lock, restored from the durable market registry.
         self._market_barriers: dict[str, tuple[float, str, Optional[float]]] = {}
+        self._twap_reads: dict = {}  # unconfirmed polymarket.com read, see _confirmed_twap_open
         # Current contracts await authoritative token payouts. Price-only
         # historical rows retain their legacy recovery path.
         self._settlements_dir = self.terminal_path.parent / "settlements"
@@ -1271,6 +1323,7 @@ class CalcDaemon:
             chain_broken_markets=self._chain_broken_markets,
             polymarket=self._polymarket,
             status=status,
+            twap_reads=self._twap_reads,
         )
         if context is not None:
             self._cached_context = context

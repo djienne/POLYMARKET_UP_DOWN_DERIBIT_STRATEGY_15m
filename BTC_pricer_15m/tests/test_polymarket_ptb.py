@@ -153,3 +153,17 @@ def test_ptb_for_slug_delegates_to_ptb_for_window():
     sent = session.get.call_args.kwargs["params"]
     assert sent["eventStartTime"] == "2026-05-01T06:40:00Z"
     assert sent["endDate"] == "2026-05-01T06:55:00Z"
+
+
+def test_twap_open_asks_for_the_twap_and_returns_the_server_time() -> None:
+    session = MagicMock()
+    session.get.return_value = _make_response(json_payload={"openPrice": 44790.33, "timestamp": 1797883129176})
+    start = datetime(2026, 12, 21, 19, 45, tzinfo=timezone.utc)
+    client = PolymarketPTB(session=session)
+    assert client.twap_open(start) == (44790.33, 1797883129176)
+    params = session.get.call_args.kwargs["params"]
+    # Without these the endpoint returns an instantaneous price, ~$9 off the real strike.
+    assert (params["variant"], params["twapEnabled"], params["twapLookbackSeconds"]) == ("fifteen", "true", "60")
+    assert (params["eventStartTime"], params["endDate"]) == ("2026-12-21T19:45:00Z", "2026-12-21T20:00:00Z")
+    session.get.return_value = _make_response(json_payload={"openPrice": None, "timestamp": 1})
+    assert client.twap_open(start) is None
