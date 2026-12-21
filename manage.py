@@ -224,8 +224,9 @@ def build_parser() -> argparse.ArgumentParser:
     logs.add_argument("-f", "--follow", action="store_true")
     logs.set_defaults(func=cmd_logs)
 
-    doctor = sub.add_parser("doctor", help="Show service status plus dashboard liveness")
-    doctor.set_defaults(func=cmd_doctor)
+    # Its dashboard liveness checks went with the dashboard container (cfbdde2).
+    doctor = sub.add_parser("doctor", help="Show Docker Compose service status")
+    doctor.set_defaults(func=cmd_status)
 
     return parser
 
