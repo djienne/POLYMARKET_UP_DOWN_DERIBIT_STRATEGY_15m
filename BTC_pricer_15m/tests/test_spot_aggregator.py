@@ -320,6 +320,25 @@ class TestChainlinkGap:
         with patch("scripts.trader.spot_aggregator._now_ms", return_value=160_000):
             assert agg._chainlink_gap_bp(80_600) is None  # last reference is 42 s old
 
+    def test_slow_quotes_are_left_out_only_when_enough_fresh_ones_remain(self):
+        now = int(time.time() * 1000)
+
+        def spot(ages_s):
+            agg = SpotAggregator(enabled_feeds=[], rest_last_resort_enabled=False)
+            for i, (name, age) in enumerate(ages_s.items()):
+                feed = MagicMock(is_healthy=True)
+                feed.get_latest_price.return_value = 80_000.0 + i
+                feed.get_latest_price_info.return_value = {
+                    "price": 80_000.0 + i, "source_timestamp_ms": now - int(age * 1000), "received_at_ms": now}
+                agg._feeds[name] = feed
+            with patch("scripts.trader.spot_aggregator._now_ms", return_value=now):
+                return agg.get_aggregated_spot()
+        price, source, details = spot({"binance": 0.1, "coinbase": 0.4, "bitstamp": 0.9, "bitfinex": 5, "gemini": 2})
+        assert (price, source) == (80_001.0, "ws_median(binance,bitstamp,coinbase)")
+        assert details["source_timestamp_ms"] == now - 900 and len(details["raw_prices"]) == 5
+        price, source, details = spot({"binance": 0.1, "coinbase": 0.4, "bitstamp": 1.5, "bitfinex": 5, "gemini": 2})
+        assert (price, details["source_timestamp_ms"]) == (80_002.0, now - 5000)  # honest age, all five
+
     def test_corrected_spot_keeps_exchange_timestamps_and_is_labelled(self):
         agg = SpotAggregator(enabled_feeds=[], rest_last_resort_enabled=False)
         now = int(time.time() * 1000)

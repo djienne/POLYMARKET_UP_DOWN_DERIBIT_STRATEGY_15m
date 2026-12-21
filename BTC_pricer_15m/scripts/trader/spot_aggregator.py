@@ -31,7 +31,11 @@ HEALTH_WINDOW_S = 10.0
 RTDS_STALE_AFTER_S = 10.0
 WS_OUTLIER_BPS = 20.0
 WS_MIN_SOURCES = 3
-# Exchange-to-Chainlink gap: ~8 bp and steady (2026-12-21).
+# A median is as old as its oldest quote, and Bitfinex/Gemini quotes are typically
+# 5 s / 2 s old (2026-12-21), which failed the 2 s entry limit on most ticks. Use
+# only quotes this fresh when enough exchanges have one (90% of the time), else all.
+WS_PREFERRED_AGE_S = 1.0
+# Exchange-median-to-Chainlink gap: under ~1 bp on 2026-12-21 (BTCUSDT alone: ~8 bp).
 BASIS_WINDOW_S = 300
 BASIS_MIN_SAMPLES = 60       # ~1 min of reference seconds
 BASIS_STALE_AFTER_S = 30.0
@@ -620,7 +624,12 @@ class SpotAggregator:
         prices = self._fresh_ws_prices()
         details["raw_prices"] = dict(prices)
         if len(prices) >= self._min_sources:
-            filtered = self._reject_outliers(prices)
+            newest_ms = _now_ms() - WS_PREFERRED_AGE_S * 1000
+            quick = {name: price for name, price in prices.items()
+                     if self._last_ws_observations.get(name, {}).get("source_timestamp_ms", 0) >= newest_ms}
+            filtered = self._reject_outliers(quick)
+            if len(filtered) < self._min_sources:
+                filtered = self._reject_outliers(prices)
             details["used_prices"] = dict(filtered)
             if len(filtered) >= self._min_sources:
                 spot = float(statistics.median(filtered.values()))
