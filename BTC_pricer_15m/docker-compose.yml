@@ -98,7 +98,7 @@ services:
     env_file:
       - .env
     environment:
-      NUMBA_NUM_THREADS: "2"
+      NUMBA_NUM_THREADS: "4"
       OMP_NUM_THREADS: "1"
       OPENBLAS_NUM_THREADS: "1"
       BTC_SPOT_REDIS_URL: "redis://redis:6379/0"
@@ -108,9 +108,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-    # Measured 300k-path/600s TWAP MC: 0.92s on one core, 0.46s on two.
-    # Leave room for model refresh and the two-second entry freshness budget.
-    cpus: 2.0
+    # Independent seeded path blocks. Keep the CPU policy aligned with Numba.
+    cpus: 4
     # SSVI fit + Monte Carlo can spike well above idle (~155 MB); 1 GB headroom.
     mem_limit: 1024m
     memswap_limit: 1024m

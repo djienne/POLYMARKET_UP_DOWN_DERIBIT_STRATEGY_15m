@@ -152,11 +152,10 @@ calc:
     - "results/calibration_inbox_grid"
     - "results/calibration_inbox_live"
   snapshot_path: "results/terminal_data.shared.json"
-  # Post-overhaul the cycle itself runs in ~0.4s; this floor paces the free-run
-  # loop to ~0.8-1.0s cadence so Deribit isn't polled at 2.5 Hz for fingerprint
-  # hits. Set both to 0.0 for maximum cadence.
-  delay_min_seconds: 0.35
-  delay_max_seconds: 0.55
+  # TWAP waits for a distinct source tick (~1 Hz). The measured median cycle
+  # on four workers is ~0.70 s before this delay. Leave time for feed jitter.
+  delay_min_seconds: 0.10
+  delay_max_seconds: 0.20
   inbox_ttl_seconds: 300.0
   source_label: "shared_calc"
   market_scan_interval_seconds: 30.0
