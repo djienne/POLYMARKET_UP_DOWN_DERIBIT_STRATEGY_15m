@@ -210,13 +210,18 @@ grid:
   max_entry_price: 0.95
   no_trade_first_seconds: 300
   no_trade_last_seconds: 180
+  # Paper-simulation feed knobs (also entry_event_wait_seconds): grid only. The
+  # live feed takes its own from live: (config.py trader_feed_config).
   paper_recheck_delay_seconds: 1.0
   paper_delayed_book_slippage: 0.02
   # Hold a staged grid entry this many wall-clock seconds before committing the
-  # paper fill, then drop it if the CLOB taker-health flag went unhealthy in the
-  # interim. Lets the live trader's real POST discover a 425 / post-only outage
-  # first, so the grid never records an entry live could not place. 0 = instant
-  # commit (legacy). See "CLOB taker-health gate" in CLAUDE.md.
+  # paper fill. At commit it is dropped if the shared CLOB taker-health flag is
+  # unhealthy (set by live's read-only probe, or by an earlier refused live POST
+  # still in cooldown), if the hold crossed into the final no-trade window, or if
+  # re-pricing on the finalize tick loses the edge. The mirror ENTRY is published
+  # only after this commit, so live cannot discover an outage for this entry
+  # during the hold; it adds >= 4 s between the grid's decision and live's order.
+  # 0 = instant commit (legacy).
   grid_entry_confirm_seconds: 4.0
   settlement_wait_seconds: 20
   liquidity_mode: "independent"

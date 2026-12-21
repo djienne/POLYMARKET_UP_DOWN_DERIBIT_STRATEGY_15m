@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 from dataclasses import replace
 from decimal import Decimal
 import json
+import threading
 
 import pytest
 from requests.exceptions import ReadTimeout
@@ -297,3 +298,66 @@ def test_modern_order_token_is_bound_to_the_verified_tick(tmp_path, requested_to
     assert len(venue.posts) == expected_posts
     if not expected_posts:
         assert result.rejection_reason == "token_contract_mismatch"
+
+
+def _held_entry_permit(trader):
+    permit = threading.Event()
+    permit.set()  # main.run_trader sets it once the live lease is held
+    trader.set_entry_permit(permit)
+    return permit
+
+
+def test_lease_lost_while_entry_is_in_flight_never_posts(tmp_path, monkeypatch):
+    # Lease renewal fails on its own thread while the main loop is between the
+    # entry gates and the POST: the pre-POST check must refuse, and the retry
+    # loop must not sign another order.
+    trader, venue, opportunity = make_trader(tmp_path)
+    permit = _held_entry_permit(trader)
+    original_sign = venue.create_order
+    def sign_then_lose_lease(*args, **kwargs):
+        signed = original_sign(*args, **kwargs)
+        permit.clear()
+        return signed
+    monkeypatch.setattr(venue, "create_order", sign_then_lose_lease)
+    result = trader.execute_entry(opportunity)
+    assert not result.entered
+    assert venue.posts == []
+    assert trader.state.pending_entry is None
+    assert trader.execute_entry(opportunity).rejection_reason == "entry_permit_revoked"
+
+
+@pytest.mark.parametrize("lost_at", ["after_rejected_post", "retry_signing"])
+def test_lease_lost_inside_retry_loop_stops_the_retry_post(tmp_path, monkeypatch, lost_at):
+    trader, venue, opportunity = make_trader(tmp_path)
+    permit = _held_entry_permit(trader)
+    def explicit_rejection(signed, order_type):
+        venue.posts.append((signed, None))
+        if lost_at == "after_rejected_post":
+            permit.clear()
+        return {"success": False, "errorMsg": "fixture: order not matched"}
+    monkeypatch.setattr(venue, "post_order", explicit_rejection)
+    original_sign = venue.create_order
+    signed_orders = []
+    def sign(*args, **kwargs):
+        signed_orders.append(args)
+        if lost_at == "retry_signing" and len(signed_orders) == 2:
+            permit.clear()  # retry already passed retry_still_safe()
+        return original_sign(*args, **kwargs)
+    monkeypatch.setattr(venue, "create_order", sign)
+    result = trader.execute_entry(opportunity)
+    assert not result.entered
+    assert len(venue.posts) == 1  # live_entry_order_retries=5 would otherwise retry
+    assert len(signed_orders) == (1 if lost_at == "after_rejected_post" else 2)
+    assert trader.state.pending_entry is None
+
+
+def test_held_entry_permit_retries_an_explicit_rejection(tmp_path, monkeypatch):
+    # Control for the test above: with the lease held, the same rejection is retried.
+    trader, venue, opportunity = make_trader(tmp_path)
+    _held_entry_permit(trader)
+    def explicit_rejection(signed, order_type):
+        venue.posts.append((signed, None))
+        return {"success": False, "errorMsg": "fixture: order not matched"}
+    monkeypatch.setattr(venue, "post_order", explicit_rejection)
+    trader.execute_entry(opportunity)
+    assert len(venue.posts) == 6

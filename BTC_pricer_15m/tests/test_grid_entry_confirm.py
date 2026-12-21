@@ -2,13 +2,15 @@
 
 When ``grid_entry_confirm_seconds > 0`` the grid stages an entry instead of
 committing it instantly, then finalizes it a few wall-clock seconds later only
-if the shared CLOB taker-health flag is still healthy. This lets the live
-trader's real ``POST /order`` discover a 425 / post-only outage first, so the
-grid drops entries the live trader could not place.
+if the shared CLOB taker-health flag is still healthy. The mirror ENTRY is
+published only after that commit, so live's own POST for this entry cannot
+raise the flag during the hold; only an outage already flagged (live's
+read-only probe, or an earlier refused live POST in cooldown) drops it.
 
 Regression anchor: 2026-06-03 instance 1271 recorded 2 phantom wins (12:39:28
-and 12:52:03) that the live trader hit a 425 on ~3s later. With the hold, those
-entries are dropped.
+and 12:52:03) that the live trader hit a 425 on ~3s later. The hold drops such
+entries only when the outage was flagged within it; otherwise only live's
+rejection ack (grid auto-amend) or the offline cleaner can void them.
 """
 from __future__ import annotations
 

@@ -817,6 +817,45 @@ def test_queued_async_mirror_entry_drains_on_matching_tick(tmp_path):
     assert trader.state.has_processed_mirror_signal(signal.signal_id)
 
 
+def test_mirror_entry_after_lease_loss_is_left_for_the_next_owner(tmp_path):
+    # The async listener keeps running after the lease renewal fails; neither it,
+    # the per-tick poll nor the queued drain may act on (or ack) a new ENTRY.
+    trader = _trader(tmp_path)
+    tick = make_tick(market_id="btc-updown-15m-1778458500")
+    trader._last_tick = tick
+    trader._last_tick_received_at = datetime.now(timezone.utc)
+    calls = []
+    trader.execute_entry = lambda opportunity: calls.append(opportunity)
+    trader.set_entry_permit(threading.Event())  # installed but never/no longer set
+    signal = _signal(trader, "ENTRY")
+    trader._pending_async_mirror_entries = [signal]
+
+    trader._process_async_mirror_signal(signal)
+    trader._process_mirror_signal(signal, tick)
+    trader._drain_pending_async_mirror_entries(tick)
+
+    assert calls == []
+    assert not trader.state.has_processed_mirror_signal(signal.signal_id)
+    assert trader._mirror_subscriber.acks == []
+    assert trader._mirror_subscriber.delivery_acks == []
+
+
+def test_mirror_stop_loss_still_exits_after_lease_loss(tmp_path, monkeypatch):
+    # Exits are deliberately not fenced: a blocked SL could strand the position,
+    # while a second owner's duplicate sell fails for lack of shares.
+    monkeypatch.setattr("scripts.trader.single_trader.time.sleep", lambda _: None)
+    executor = _Exec()
+    executor.positions["up-token"] = 10.0
+    trader = _trader(tmp_path, executor)
+    trader.set_entry_permit(threading.Event())
+    trader.state.open_positions.append(_position())
+
+    trader._process_async_mirror_signal(_signal(trader, "STOP_LOSS"))
+
+    assert executor.sold == [("up-token", 10.0)]
+    assert trader.state.open_positions == []
+
+
 def test_queued_async_mirror_entry_expires_without_entering(tmp_path):
     trader = _trader(tmp_path)
     tick = make_tick(market_id="btc-updown-15m-1778458500")

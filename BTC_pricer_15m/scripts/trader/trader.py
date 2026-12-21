@@ -111,10 +111,11 @@ class _EntryPlan:
 class StagedEntry:
     """An entry decision held for ``grid_entry_confirm_seconds`` before commit.
 
-    The grid records a paper fill instantly, but the live trader needs a few
-    seconds to POST a real order and discover a 425 / post-only taker outage.
-    Holding the fill lets the live trader's reactive CLOB-health flag land first,
-    so the grid drops entries live could not place (dry-run / live parity).
+    At commit the entry is dropped if the shared CLOB taker-health flag is
+    unhealthy (live's read-only probe, or an earlier refused live POST still in
+    cooldown), if the hold crossed the last no-trade window, or if re-pricing on
+    the finalize tick loses the edge. The mirror ENTRY is published only after
+    the commit, so live cannot discover an outage for this entry during the hold.
 
     Intentionally NOT persisted in ``to_snapshot``/``load_snapshot``: a staged
     entry that survives a restart is discarded (fail toward not-trading the

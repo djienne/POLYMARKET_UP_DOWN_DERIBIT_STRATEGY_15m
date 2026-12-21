@@ -228,6 +228,8 @@ class SingleTrader:
         self._last_mirror_pending_recover_at: Optional[datetime] = None
         self._last_mirror_heartbeat_check_at: Optional[datetime] = None
         self._last_mirror_heartbeat_warn_at: Optional[datetime] = None
+        # Process-wide "may submit entries" permission (main.run_trader).
+        self._entry_permit: Optional[threading.Event] = None
 
         # Track current market for transition detection
         self._current_market_id: Optional[str] = None
@@ -444,6 +446,22 @@ class SingleTrader:
             self._last_mirror_heartbeat_warn_at = None
         if not hasattr(self, "_last_tick_received_at"):
             self._last_tick_received_at = None
+
+    def set_entry_permit(self, permit: Optional[threading.Event]) -> None:
+        """Install the process-wide permission to submit new entries."""
+        self._entry_permit = permit
+
+    def _entry_permit_revoked(self) -> bool:
+        """True once the process lost its live lease or began shutting down.
+
+        Only new exposure (BUY) is fenced. Exits stay allowed: a TP/SL blocked
+        here could strand a position until the next owner reconciles, while a
+        second owner's duplicate sell of the same shares fails at the venue
+        (outcome tokens cannot be sold short). None = no guard installed
+        (unit fixtures, tools); main.run_trader always installs one.
+        """
+        permit = getattr(self, "_entry_permit", None)
+        return permit is not None and not permit.is_set()
 
     def _mirror_async_enabled(self) -> bool:
         return bool(
@@ -819,6 +837,10 @@ class SingleTrader:
         stream_id: str = "",
     ) -> None:
         if not self._mirror_async_enabled():
+            return
+        if signal.event == "ENTRY" and self._entry_permit_revoked():
+            # Lease lost or shutting down: leave the ENTRY unacked and
+            # unrecorded for the next owner. Exit events still go through.
             return
         self._ensure_mirror_async_runtime()
         start = time.monotonic()
@@ -3622,6 +3644,10 @@ class SingleTrader:
         *,
         stream_id: str = "",
     ) -> None:
+        if signal.event == "ENTRY" and self._entry_permit_revoked():
+            # Same fence as the async listener, for the per-tick poll and the
+            # queued-entry drain: no ack, no state, the next owner decides.
+            return
         if stream_id:
             self._mirror_signal_stream_ids[signal.signal_id] = stream_id
         if (
@@ -4197,6 +4223,11 @@ class SingleTrader:
 
     def _entry_pause_reason(self) -> str:
         """Read entry-only deployment control and persistent live stop intent."""
+        # Checked at entry start and again inside validate_before_submit, i.e.
+        # after signing/persistence and immediately before every BUY POST,
+        # including each retry. Lease loss or shutdown must stop an in-flight buy.
+        if self._entry_permit_revoked():
+            return "entry_permit_revoked"
         if not getattr(self.config, "entries_enabled", True):
             return "entries_disabled"
         results_dir = Path(self.config.get_state_file()).parent
@@ -4604,6 +4635,11 @@ class SingleTrader:
             retry_started = time.monotonic()
 
             def retry_still_safe() -> bool:
+                if self._entry_permit_revoked():
+                    # The pre-POST check would refuse anyway; stop before the
+                    # retry sleeps, re-fetches books and signs another order.
+                    self.log("Live entry retry stopped: entry permission revoked (lease lost or shutting down)")
+                    return False
                 phase = getattr(result, "submission_state", "") or (getattr(result, "metadata", {}) or {}).get("submission_state", "")
                 if phase not in {"not_submitted", "rejected"}:
                     self.log("Live retry blocked: non-acceptance has not been established")

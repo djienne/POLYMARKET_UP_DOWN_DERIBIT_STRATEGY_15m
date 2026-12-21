@@ -211,7 +211,9 @@ class SharedDataFeed:
     ):
         self.config = config
         self._freshness_counts: dict[str, int] = {}
-        self._freshness_logged_at = 0.0
+        self._freshness_started_at = 0.0
+        self._freshness_market_id: Optional[str] = None
+        self._freshness_spot_age_s = -1.0
         self.results_dir = _results_dir_from_config(config)
         self.terminal_json = self.results_dir / "terminal_data.json"
         self.ob_client = OrderBookClient(timeout=8)
@@ -1258,20 +1260,56 @@ class SharedDataFeed:
             settlement_payouts=settlement_payouts,
             settlement_source=settlement_source,
         )
+        in_entry_window = (elapsed_secs >= self.config.no_trade_first_seconds
+                           and remaining_secs > self.config.no_trade_last_seconds)
+        valid, _reason = True, ""
         if contract_raw is not None:
             valid, _reason = entry_inputs_valid(tick_result, now=tick_result.timestamp)
-            if (elapsed_secs >= self.config.no_trade_first_seconds
-                    and remaining_secs > self.config.no_trade_last_seconds):
-                reason = "valid" if valid else _reason
-                self._freshness_counts[reason] = self._freshness_counts.get(reason, 0) + 1
-                if time.monotonic() - self._freshness_logged_at >= 60.0:
-                    log.info("entry input freshness: counts=%s consumer_spot_age_s=%.3f",
-                             self._freshness_counts, prob_spot_age_s)
-                    self._freshness_counts.clear()
-                    self._freshness_logged_at = time.monotonic()
-            if not valid:
-                tick_result = replace(tick_result, entry_signals=(), entry_signal_index={})
+        self._record_entry_freshness(
+            "valid" if valid else _reason,
+            counted=contract_raw is not None and in_entry_window,
+            spot_age_s=prob_spot_age_s,
+        )
+        if not valid:
+            tick_result = replace(tick_result, entry_signals=(), entry_signal_index={})
         return tick_result
+
+    def _record_entry_freshness(self, reason: str, *, counted: bool, spot_age_s: float) -> None:
+        """Count entry-input validity over one market's permitted entry window.
+
+        Each report covers <= 60 s of ONE market's window. The partial interval
+        is flushed as soon as a tick is not counted (window closed, no contract)
+        or the market changes; it used to wait for the next market's first
+        report and merge into it.
+        """
+        market_id = self._current_market_id
+        if self._freshness_counts and (not counted or market_id != self._freshness_market_id):
+            self._flush_freshness_counts(
+                "market_changed" if market_id != self._freshness_market_id else "window_closed"
+            )
+        if not counted:
+            return
+        if not self._freshness_counts:
+            self._freshness_started_at = time.monotonic()
+            self._freshness_market_id = market_id
+        self._freshness_counts[reason] = self._freshness_counts.get(reason, 0) + 1
+        self._freshness_spot_age_s = spot_age_s
+        if time.monotonic() - self._freshness_started_at >= 60.0:
+            self._flush_freshness_counts("interval")
+
+    def _flush_freshness_counts(self, flush: str) -> None:
+        """Log and clear the entry-input validity counts.
+
+        Parsers (HELPERS/fleet_health.ps1, polymarket_status.py) match the
+        prefix up to the counts dict; fields after it are free to extend.
+        consumer_spot_age_s is the last counted tick's spot age.
+        """
+        if not self._freshness_counts:
+            return
+        log.info("entry input freshness: counts=%s consumer_spot_age_s=%.3f market=%s flush=%s",
+                 dict(self._freshness_counts), self._freshness_spot_age_s,  # copy: cleared below
+                 self._freshness_market_id or "", flush)
+        self._freshness_counts.clear()
 
     # Wait when the newest event's spot is older than the 2 s entry limit minus
     # the time left for signals and the check itself.
@@ -1314,6 +1352,7 @@ class SharedDataFeed:
         return 2.0
 
     def shutdown(self) -> None:
+        self._flush_freshness_counts("shutdown")
         if self._hybrid_broker is not None:
             self._hybrid_broker.stop()
         if self._spot_consumer is not None:

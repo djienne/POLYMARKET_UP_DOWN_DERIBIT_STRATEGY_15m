@@ -274,7 +274,7 @@ def _write_shutdown_breadcrumb(
         pass
 
 
-from scripts.trader.config import DEFAULT_DRY_RUN_FRICTION_PCT, GridConfig, InstanceParams
+from scripts.trader.config import DEFAULT_DRY_RUN_FRICTION_PCT, GridConfig, InstanceParams, trader_feed_config
 from scripts.trader.data_feed import SharedDataFeed
 from scripts.trader.polymarket_status import (
     start_background_refresh as start_status_background_refresh,
@@ -1995,9 +1995,21 @@ def run_trader(args):
     process_lock: CompositeProcessLock | None = None
     file_lock_acquired = False
     live_runtime = any(trader.executor.is_live for trader in traders)
+    # Permission to POST new entries. `shutdown` only stops the main loop at its
+    # next check, while an in-flight entry or the async mirror listener could
+    # still buy after the lease is gone and another process may own the account.
+    # Set once the process guard is held; cleared on lease loss and shutdown.
+    # Every entry checks it right before each BUY POST (SingleTrader). Exits are
+    # not gated: see SingleTrader._entry_permit_revoked.
+    # Ceiling: loss is only noticed at the next renewal (redis_lock_renew_ms),
+    # and the venue has no fencing token. Upgrade path: renew before each POST.
+    entry_permit = threading.Event()
+    for trader in traders:
+        trader.set_entry_permit(entry_permit)
 
     def _on_process_lock_lost(reason: str) -> None:
         nonlocal shutdown, lock_loss_reason
+        entry_permit.clear()  # first: logging/breadcrumb I/O can be slow
         lock_loss_reason = reason
         shutdown = True
         log.critical("Live process lock lost: %s", reason)
@@ -2005,6 +2017,7 @@ def run_trader(args):
 
     def _release_process_guard() -> None:
         nonlocal file_lock_acquired
+        entry_permit.clear()
         if process_lock is not None:
             process_lock.release()
         elif file_lock_acquired:
@@ -2042,12 +2055,14 @@ def run_trader(args):
                 f"(redis lock: {live_config.redis_lock_key}, file lock: {lock_path}){owner_hint}"
             )
             sys.exit(1)
+        entry_permit.set()  # before renewal starts, so a loss can only clear it
         process_lock.start_renewal(_on_process_lock_lost)
     else:
         if not _acquire_lock(lock_path, mode="trader", lock_kind="file"):
             print(f"ERROR: Another trader instance is already running (lockfile: {lock_path})")
             sys.exit(1)
         file_lock_acquired = True
+        entry_permit.set()
 
     # --- Startup ---
     for trader in traders:
@@ -2057,14 +2072,12 @@ def run_trader(args):
             sys.exit(0)
 
     # --- Create shared data feed ---
-    config_yaml_path = Path("config.yaml")
-    if config_yaml_path.exists():
-        grid_config = GridConfig.from_json(config_yaml_path)
-    else:
-        grid_config = GridConfig()
+    # Shared clocks come from grid:, the paper-simulation knobs from live: (or
+    # the paper TraderConfig), so a grid: paper trial cannot change real money.
+    feed_config = trader_feed_config(Path("config.yaml"), live_config or paper_config)
     hybrid_cfg = live_config if live_config and not args.paper_only else None
     feed = SharedDataFeed(
-        grid_config,
+        feed_config,
         hybrid_calibration_enabled=bool(
             hybrid_cfg and hybrid_cfg.hybrid_calibration_enabled
         ),
@@ -2137,6 +2150,7 @@ def run_trader(args):
     # --- Main loop ---
     def _signal_handler(sig, frame):
         nonlocal shutdown
+        entry_permit.clear()  # an entry interrupted mid-flight must not POST
         shutdown = True
         print("\nShutting down...")
         _write_shutdown_breadcrumb(mode="trader", reason="signal", signal_num=sig)
@@ -2180,6 +2194,7 @@ def run_trader(args):
         log.error(f"Unexpected error: {e}", exc_info=True)
         _write_shutdown_breadcrumb(mode="trader", reason="exception", exception=e)
     finally:
+        entry_permit.clear()  # before the listener join below, not at release
         if lock_loss_reason:
             print(f"Stopping trader because process lock was lost: {lock_loss_reason}")
         feed.shutdown()

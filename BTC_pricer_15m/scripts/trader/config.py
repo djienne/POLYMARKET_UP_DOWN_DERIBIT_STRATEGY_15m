@@ -3,7 +3,7 @@
 import json
 import itertools
 import warnings
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, Optional
 
@@ -124,22 +124,25 @@ class GridConfig:
     tick_interval_seconds: int = 0      # 0 = as fast as possible (sequential)
     market_scan_interval_seconds: int = 30  # How often to scan for new markets
     grace_period_seconds: int = 60      # Cooldown after TP/SL before re-entry
+    # The next three are paper-simulation feed knobs and apply to the grid only:
+    # the trader (live) process takes them from live:, see trader_feed_config.
     paper_recheck_delay_seconds: float = 1.0
-    # 0 = off; see SharedDataFeed._await_fresher_entry_event. NOT grid-only: the
-    # live trader also builds its SharedDataFeed from this grid section (main.py).
+    # 0 = off; see SharedDataFeed._await_fresher_entry_event.
     entry_event_wait_seconds: float = 0.0
     paper_delayed_book_slippage: float = 0.02
     paper_max_execution_entry_price: Optional[float] = None
     settlement_wait_seconds: int = 20
 
-    # Wall-clock hold between a grid instance deciding to enter and committing
-    # the paper fill. The live trader needs ~2-3s from the mirror signal to its
-    # real POST /order; only that POST reveals a 425 / post-only taker outage.
-    # Holding the paper fill this long lets the live trader's reactive CLOB-health
-    # flag land first, so the grid drops entries live could not place (dry-run /
-    # live parity). 0 disables (legacy instant-commit behaviour). The dataclass
-    # default is 0 to preserve direct-construction callers/tests; production opts
-    # in via config.yaml (grid.grid_entry_confirm_seconds: 4.0).
+    # Wall-clock hold between a grid instance staging an entry and committing
+    # the paper fill. At commit the entry is dropped if the shared CLOB
+    # taker-health flag is unhealthy (set by the live trader's read-only probe,
+    # or by an earlier refused live POST still in cooldown), if the hold crossed
+    # into the final no-trade window, or if re-pricing on the finalize tick loses
+    # the edge. The mirror ENTRY is published only after this commit, so live
+    # cannot discover an outage for this entry during the hold. 0 disables
+    # (legacy instant-commit behaviour). The dataclass default is 0 to preserve
+    # direct-construction callers/tests; production opts in via config.yaml
+    # (grid.grid_entry_confirm_seconds: 4.0).
     grid_entry_confirm_seconds: float = 0.0
 
     # Execution model
@@ -560,6 +563,16 @@ class TraderConfig:
     staged_finalize_fresh_prob: bool = True
     polygon_rpc_urls: tuple[str, ...] = DEFAULT_POLYGON_RPC_URLS
 
+    # This process's SharedDataFeed paper-simulation knobs (trader_feed_config).
+    # Same names as in grid:, but read from live: so a grid: paper trial cannot
+    # reach real money. SingleTrader never reads the delayed paper books, so the
+    # recheck pause only paces the loop: 1.0 keeps today's ~1.5 s tick. 0 is
+    # decision-safe but, with tick_interval_seconds 0, ticks ~3.5x faster (state
+    # save, CPU and CLOB book GETs per second rise with it).
+    entry_event_wait_seconds: float = 0.0
+    paper_recheck_delay_seconds: float = 1.0
+    paper_delayed_book_slippage: float = 0.0
+
     # Mirror-signal control. The live trader can let the matching dry-run
     # grid instance decide ENTRY/STOP timing while live keeps the real TP
     # limit order on the venue.
@@ -694,6 +707,9 @@ class TraderConfig:
         _validate_number_range("max_slippage_estimate_pct", self.max_slippage_estimate_pct, min_value=0, max_value=1)
         _validate_number_range("min_liquidity_depth_usd", self.min_liquidity_depth_usd, min_value=0)
         _validate_number_range("live_recheck_delay_seconds", self.live_recheck_delay_seconds, min_value=0)
+        _validate_number_range("entry_event_wait_seconds", self.entry_event_wait_seconds, min_value=0, max_value=2)
+        _validate_number_range("paper_recheck_delay_seconds", self.paper_recheck_delay_seconds, min_value=0)
+        _validate_number_range("paper_delayed_book_slippage", self.paper_delayed_book_slippage, min_value=0)
         _validate_number_range("live_entry_spot_recheck_buffer_usd", self.live_entry_spot_recheck_buffer_usd, min_value=0)
         _validate_number_range("tp_fill_balance_recheck_seconds", self.tp_fill_balance_recheck_seconds, min_value=0)
         _validate_number_range("entry_cancel_timeout_s", self.entry_cancel_timeout_s, min_value=0, min_inclusive=False)
@@ -844,3 +860,26 @@ class TraderConfig:
                 data[item.name] = value
         with open(path, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=4)
+
+
+# GridConfig fields SharedDataFeed uses only to simulate paper fills: the delayed
+# second book, its slippage, and the opt-in wait for a fresher calc event. The
+# trader process reads them from TraderConfig (live:), never grid:. 2026-12-21:
+# a grid: "paper trial" of entry_event_wait_seconds ran in live because the live
+# feed was built from grid:.
+TRADER_FEED_FIELDS = (
+    "entry_event_wait_seconds",
+    "paper_recheck_delay_seconds",
+    "paper_delayed_book_slippage",
+)
+
+
+def trader_feed_config(config_path: Path, trader_config: TraderConfig) -> GridConfig:
+    """SharedDataFeed settings for the single-trader (live) process.
+
+    Everything else (no-trade windows, tick and scan cadence, settlement wait,
+    Binance barrier sanity, results dir) stays grid:'s, so live and its mirror
+    read markets on one clock.
+    """
+    base = GridConfig.from_json(config_path) if config_path.exists() else GridConfig()
+    return replace(base, **{name: getattr(trader_config, name) for name in TRADER_FEED_FIELDS})
