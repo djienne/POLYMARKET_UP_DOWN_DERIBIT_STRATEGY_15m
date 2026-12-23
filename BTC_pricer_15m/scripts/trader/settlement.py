@@ -353,6 +353,7 @@ class SettlementService:
             final_btc_price=final_price,
             entry_context=position.entry_context,
             token_id=position.token_id,
+            entry_order_id=position.order_id,
             proceeds_source="resolution",
         )
 

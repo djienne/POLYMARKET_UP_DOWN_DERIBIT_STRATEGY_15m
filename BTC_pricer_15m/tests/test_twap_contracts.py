@@ -76,6 +76,12 @@ def test_freshness_is_based_on_pricing_and_observation_times_including_endpoints
     tick.probability_spot_observed_at = now - timedelta(seconds=2.01)
     assert entry_inputs_valid(tick, now=now)[1] == "stale_probability_spot"
     tick.probability_spot_observed_at = now
+    # Frozen venue: neither side's book has changed for 20 s. One live side is enough.
+    book = lambda age: SimpleNamespace(timestamp=str(int((now.timestamp() - age) * 1000)))
+    tick.up_order_book = tick.down_order_book = book(20)
+    assert entry_inputs_valid(tick, now=now)[1] == "frozen_book"
+    tick.down_order_book = book(0.1)
+    assert entry_inputs_valid(tick, now=now) == (True, "")
     tick.barrier_source = "polymarket"  # crypto-price openPrice is not the TWAP priceToBeat
     assert entry_inputs_valid(tick, now=now)[1] == "unconfirmed_market_threshold"
 

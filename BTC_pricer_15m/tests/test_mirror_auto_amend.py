@@ -77,6 +77,13 @@ def test_ack_diagnostic_status_is_false():
     })
 
 
+@pytest.mark.parametrize("reason", ["order_ambiguous", "cancel_ambiguous", "token_balance_not_visible",
+                                    "slippage_rejected", "tp_filled_immediately"])
+def test_ack_keeps_the_paper_entry_when_live_may_hold_shares_or_chose_not_to_buy(reason):
+    # Voiding it would leave a real position without anyone to send its stop-loss.
+    assert not ack_is_unplaceable_rejection({"status": "rejected", "event": "ENTRY", "reason": f"entry_failed:{reason}"})
+
+
 # ── void applicator ──────────────────────────────────────────────────────────
 def test_void_open_entry_refunds_and_clears():
     inst = _make_instance()

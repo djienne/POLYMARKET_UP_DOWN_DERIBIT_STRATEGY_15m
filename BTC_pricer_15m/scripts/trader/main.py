@@ -284,7 +284,6 @@ from scripts.trader.grid_execution import dispatch_grid_tick
 from scripts.trader.grid_runtime import (
     GRID_LOCK_PATH,
     GRID_STOP_SENTINEL,
-    clear_stale_lock,
     docker_compose_command,
     docker_compose_grid_service,
     docker_grid_is_active,
@@ -866,7 +865,9 @@ def recover_grid_instances_from_csv(
                 raise ValueError("invalid grid entry cost basis")
             inst.position = MicroPosition(
                 direction=Direction(direction),
-                token_id="",
+                # Payouts are keyed by token: without it the position never settles.
+                token_id=str((metadata.get("outcome_token_ids") or {}).get(direction)
+                             or (previous_position.token_id if previous_position is not None else "")),
                 entry_price=entry_price,
                 shares=shares,
                 cost_basis=cost_basis,
@@ -1172,7 +1173,7 @@ def settle_recovered_grid_positions(instances, tick, settlements_dir: Path) -> l
     return events
 
 
-def _print_grid_status(config_path: str = "config_grid.json"):
+def _print_grid_status(config_path: str = "config.yaml"):
     """Show running process and snapshot state for the grid."""
     state = grid_status_snapshot(Path.cwd())
     mains = state["main_processes"]
@@ -1293,7 +1294,6 @@ def run_grid(args):
         print(f"ERROR: Another BTC_pricer_15m instance is already running (lockfile: {lock_path})")
         sys.exit(1)
     Path(GRID_STOP_SENTINEL).unlink(missing_ok=True)
-    clear_stale_lock(Path.cwd())
 
     config_path = Path(args.config)
     if not config_path.exists():
@@ -1769,10 +1769,6 @@ LIVE_CONFIG_PARITY_FIELDS = (
     "live_entry_spot_recheck_enabled",
     "live_entry_spot_recheck_buffer_usd",
     "entry_cancel_timeout_s",
-    "live_entry_order_retries",
-    "live_entry_retry_window_seconds",
-    "live_entry_retry_delay_seconds",
-    "live_entry_retry_price_guard",
 )
 
 
@@ -1886,11 +1882,6 @@ def run_trader(args):
 
     live_config = None
     if not args.paper_only and live_config_path.exists():
-        if live_config_path.name == "config_trader_live.json":
-            log.warning(
-                "config_trader_live.json is legacy; prefer --live-config config.yaml "
-                "so calc and live use one source of truth"
-            )
         live_config = TraderConfig.from_json(live_config_path)
         if live_config.paper_mode:
             log.warning(
@@ -2216,8 +2207,8 @@ def main():
         help="Mode: 'grid' (configured paper instances) or 'trader' (single paper+live)"
     )
     parser.add_argument(
-        "--config", default="config_grid.json",
-        help="Path to grid config YAML/JSON (default: config_grid.json)"
+        "--config", default="config.yaml",
+        help="Path to grid config (default: config.yaml)"
     )
     parser.add_argument(
         "--discover", action="store_true",

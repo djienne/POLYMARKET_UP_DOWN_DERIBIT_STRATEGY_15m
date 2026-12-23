@@ -595,11 +595,7 @@ def test_capture_barrier_chainlink_only_when_no_binance(tmp_path: Path) -> None:
         "scripts.trader.calc_daemon.get_binance_price_at",
         side_effect=RuntimeError("binance unavailable"),
     ):
-        with patch(
-            "scripts.trader.calc_daemon.get_current_btc_price",
-            side_effect=AssertionError("must not fall to spot when chainlink works"),
-        ):
-            out = _capture_barrier(datetime.now(timezone.utc), chainlink=chainlink)
+        out = _capture_barrier(datetime.now(timezone.utc), chainlink=chainlink)
     assert out == (70_500.0, "chainlink", 2.0)
 
 
@@ -1264,7 +1260,7 @@ def test_calc_restore_settlement_state_rehydrates_strike_and_pending(tmp_path: P
     assert market_id in daemon._pending_settlements
 
 
-def test_calc_restore_preserves_strike_source_and_chain_broken(tmp_path: Path) -> None:
+def test_calc_restore_preserves_strike_source(tmp_path: Path) -> None:
     from scripts.trader.calc_daemon import CalcDaemon
 
     cfg = _build_calc_config(tmp_path)
@@ -1299,7 +1295,6 @@ def test_calc_restore_preserves_strike_source_and_chain_broken(tmp_path: Path) -
 
     assert daemon._market_barriers["btc-updown-15m-POLY"] == (76_113.81, "polymarket", 0.0)
     assert daemon._market_barriers["btc-updown-15m-BROKEN"] == (76_113.81, "chain_broken", 0.0)
-    assert "btc-updown-15m-BROKEN" in daemon._chain_broken_markets
 
 
 # ---------------------------------------------------------------------------
@@ -1434,124 +1429,6 @@ def test_calc_daemon_init_creates_archive_when_rpc_urls_provided(tmp_path: Path)
     )
     daemon = CalcDaemon(cfg, terminal_path=tmp_path / "terminal.json")
     assert daemon._archive is not None
-
-
-# ---------------------------------------------------------------------------
-# Chain-consistency: settlement of N must equal strike of N+1
-# ---------------------------------------------------------------------------
-
-
-def test_chain_consistency_clean_chain_does_not_flag(tmp_path: Path) -> None:
-    """Settlement of N == strike of N+1 (within tolerance) → no flag."""
-    from scripts.trader.calc_daemon import CalcDaemon
-
-    cfg = _build_calc_config(tmp_path)
-    daemon = CalcDaemon(cfg, terminal_path=tmp_path / "terminal.json")
-    we = datetime(2026, 5, 1, 12, 5, tzinfo=timezone.utc)
-    ws = we - timedelta(minutes=15)
-    next_we = we + timedelta(minutes=15)
-
-    # Write market N (settled) and market N+1 (strike only) with matching
-    # values at the boundary.
-    daemon._write_settlement_strike(
-        market_id="m-N", window_start=ws, window_end=we,
-        strike=70_000.0, strike_offset_s=0.0,
-    )
-    daemon._finalize_settlement(
-        "m-N", ws, we, strike=70_000.0, strike_offset_s=0.0,
-        settlement_price=70_010.0, settlement_offset_s=2.0,
-    )
-    daemon._write_settlement_strike(
-        market_id="m-Nplus1", window_start=we, window_end=next_we,
-        strike=70_010.0, strike_offset_s=0.0,
-    )
-
-    assert "m-Nplus1" not in daemon._chain_broken_markets
-    assert "m-N" not in daemon._chain_broken_markets
-
-
-def test_chain_consistency_break_marks_next_market_as_chain_broken(tmp_path: Path) -> None:
-    """Settlement of N != strike of N+1 (>$0.005 tolerance) → mark N+1
-    as chain_broken AND rewrite N+1's settlement file with
-    strike_source='chain_broken'."""
-    from scripts.trader.calc_daemon import CalcDaemon
-
-    cfg = _build_calc_config(tmp_path)
-    daemon = CalcDaemon(cfg, terminal_path=tmp_path / "terminal.json")
-    we = datetime(2026, 5, 1, 12, 5, tzinfo=timezone.utc)
-    ws = we - timedelta(minutes=15)
-    next_we = we + timedelta(minutes=15)
-
-    # Market N+1 strike captured first.
-    daemon._write_settlement_strike(
-        market_id="m-Nplus1", window_start=we, window_end=next_we,
-        strike=70_010.0, strike_offset_s=0.0,
-    )
-    # Market N strike + settlement, with settlement DIFFERING by $5 from
-    # N+1's strike (>> tolerance of $0.005).
-    daemon._write_settlement_strike(
-        market_id="m-N", window_start=ws, window_end=we,
-        strike=70_000.0, strike_offset_s=0.0,
-    )
-    daemon._finalize_settlement(
-        "m-N", ws, we, strike=70_000.0, strike_offset_s=0.0,
-        settlement_price=70_005.0,  # disagrees with m-Nplus1's strike (70010)
-        settlement_offset_s=2.0,
-    )
-
-    # Suspect market is the NEXT one (N+1 — strike came from a different
-    # chainlink point than the one that settled N).
-    assert "m-Nplus1" in daemon._chain_broken_markets
-    payload = json.loads(daemon._settlement_path("m-Nplus1").read_text(encoding="utf-8"))
-    assert payload["strike_source"] == "chain_broken"
-
-
-def test_chain_break_propagates_to_market_context_source(tmp_path: Path) -> None:
-    """When _resolve_active_market_context is called for a chain-broken
-    market, the returned MarketContext has barrier_source='chain_broken'
-    so consumers' barrier_confirmed evaluates False and entries block."""
-    from scripts.trader import calc_daemon as cd
-
-    locks: dict[str, tuple] = {"m-Nplus1": (70_010.0, "chainlink", 0.0)}
-    chain_broken: set[str] = {"m-Nplus1"}
-    market_data = _stub_market_data("m-Nplus1")
-
-    with patch.object(cd, "find_active_15m_market", return_value={"id": "m"}), \
-         patch.object(cd, "extract_market_data", return_value=market_data):
-        ctx = cd._resolve_active_market_context(
-            locked_barriers=locks,
-            chain_broken_markets=chain_broken,
-        )
-    assert ctx is not None
-    assert ctx.barrier == 70_010.0
-    assert ctx.barrier_source == "chain_broken"
-
-
-def test_chain_consistency_within_tolerance_does_not_flag(tmp_path: Path) -> None:
-    """Half-cent rounding noise within tolerance ($0.005) is accepted."""
-    from scripts.trader.calc_daemon import CalcDaemon
-
-    cfg = _build_calc_config(tmp_path)
-    daemon = CalcDaemon(cfg, terminal_path=tmp_path / "terminal.json")
-    we = datetime(2026, 5, 1, 12, 5, tzinfo=timezone.utc)
-    ws = we - timedelta(minutes=15)
-    next_we = we + timedelta(minutes=15)
-
-    daemon._write_settlement_strike(
-        market_id="m-N", window_start=ws, window_end=we,
-        strike=70_000.0, strike_offset_s=0.0,
-    )
-    daemon._finalize_settlement(
-        "m-N", ws, we, strike=70_000.0, strike_offset_s=0.0,
-        settlement_price=70_010.001, settlement_offset_s=2.0,
-    )
-    daemon._write_settlement_strike(
-        market_id="m-Nplus1", window_start=we, window_end=next_we,
-        strike=70_010.003,  # +$0.002 vs settlement; under tolerance
-        strike_offset_s=0.0,
-    )
-
-    assert "m-Nplus1" not in daemon._chain_broken_markets
 
 
 # ---------------------------------------------------------------------------

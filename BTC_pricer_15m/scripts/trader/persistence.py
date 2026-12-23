@@ -377,18 +377,6 @@ class SqliteStore:
             ).fetchall()
             return [json.loads(str(row["payload_json"])) for row in rows]
 
-    def find_market_by_time(self, *, key: str, iso: str) -> Optional[dict]:
-        if key not in {"window_start_iso", "window_end_iso"}:
-            raise ValueError(f"unsupported market time key: {key}")
-        with self.connect() as conn:
-            row = conn.execute(
-                f"SELECT payload_json FROM markets WHERE {key}=? ORDER BY updated_at DESC LIMIT 1",
-                (iso,),
-            ).fetchone()
-            if row is None:
-                return None
-            return json.loads(str(row["payload_json"]))
-
     def upsert_mirror_signal_status(
         self,
         *,

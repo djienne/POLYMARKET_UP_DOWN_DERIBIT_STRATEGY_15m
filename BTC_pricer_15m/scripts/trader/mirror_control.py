@@ -584,9 +584,10 @@ def ack_is_unplaceable_rejection(ack: dict) -> bool:
     The near-real-time auto-amend voids the grid's phantom
     paper fill only for this case — a ``rejected`` ENTRY with no live order and no
     live position whose reason is an order/availability failure (425, post-only,
-    transport, ``order_failed``/``entry_failed``). It deliberately does NOT void
-    on legitimate strategy divergence (price guard, edge gone) or ``diagnostic``/
-    ``duplicate`` acks, which are not parity violations.
+    transport). It deliberately does NOT void on legitimate strategy divergence
+    (price guard, edge gone), ``diagnostic``/``duplicate`` acks, or an uncertain
+    order (``order_ambiguous``, ``cancel_ambiguous``...): live may yet own those
+    shares, and only an open paper position can send their stop-loss.
     """
     if str(ack.get("status") or "").strip().lower() != "rejected":
         return False
@@ -594,8 +595,8 @@ def ack_is_unplaceable_rejection(ack: dict) -> bool:
         return False
     if str(ack.get("order_id") or "").strip() or str(ack.get("live_position_id") or "").strip():
         return False
-    reason = str(ack.get("reason") or "").lower()
-    return "order_failed" in reason or "entry_failed" in reason
+    reason = str(ack.get("reason") or "").lower().removeprefix("entry_failed:")
+    return reason in {"order_failed", "clob_taker_outage"}
 
 
 class RedisMirrorAckReader:

@@ -17,7 +17,7 @@ CONFIG = ROOT / "config.yaml"
 
 # Settings shared with the mirror on purpose, at today's effective values.
 SHARED = {
-    "no_trade_first_seconds": 300,
+    "no_trade_first_seconds": 120,
     "no_trade_last_seconds": 180,
     "tick_interval_seconds": 0,
     "market_scan_interval_seconds": 30,

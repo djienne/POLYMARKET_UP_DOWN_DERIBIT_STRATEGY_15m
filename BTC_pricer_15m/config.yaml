@@ -10,14 +10,6 @@ filters:
   moneyness_range: [0.5, 1.5]
   min_surface_points: 5  # Minimum data points for surface fitting
 
-# Relaxed filters for test scripts (even more permissive for testing)
-filters_relaxed:
-  min_open_interest: 1  # Very relaxed for testing
-  max_bid_ask_spread_pct: 0.50  # 50% spread allowed
-  min_days_to_expiry: 0
-  moneyness_range: [0.5, 1.5]  # Wider moneyness range
-  min_surface_points: 5
-
 ssvi:
   rho_bounds: [-0.99, 0.99]
   phi_bounds: [0.001, 5.0]
@@ -138,14 +130,11 @@ ipc:
   backend: "redis"
   redis_url: "redis://redis:6379/0"
   redis_stream: "market.calibration"
-  file_fallback_enabled: true
 
 persistence:
   backend: "sqlite"
   export_legacy_files: true
   market_db_path: "results/db/markets.sqlite"
-  paper_db_path: "results/db/15m_paper.sqlite"
-  live_db_path: "results/db/15m_live.sqlite"
 
 calc:
   inbox_targets:
@@ -158,6 +147,8 @@ calc:
   delay_max_seconds: 0.20
   inbox_ttl_seconds: 300.0
   source_label: "shared_calc"
+  # Off: for 60 s average markets the grid and live compute their own from the scalars.
+  publish_entry_signals: false
   market_scan_interval_seconds: 30.0
   polygon_rpc_urls:
     - "https://polygon-bor-rpc.publicnode.com"
@@ -208,7 +199,7 @@ grid:
   order_size_pct: 0.05
   friction_pct: 0.0  # Market fees are explicit; no extra synthetic friction.
   max_entry_price: 0.95
-  no_trade_first_seconds: 300
+  no_trade_first_seconds: 120
   no_trade_last_seconds: 180
   # Paper-simulation feed knobs (also entry_event_wait_seconds): grid only. The
   # live feed takes its own from live: (config.py trader_feed_config).
@@ -235,7 +226,6 @@ grid:
   local_prob_eval_enabled: true
   local_eval_event_max_age_s: 30.0
   local_eval_spot_max_age_s: 2.0
-  staged_finalize_fresh_prob: true
   ipc_backend: "redis"
   redis_url: "redis://redis:6379/0"
   redis_stream: "market.calibration"
@@ -276,14 +266,18 @@ live:
   live_trading_enabled: true
   edge_alpha_up: 2.50
   edge_alpha_down: 2.50
-  edge_floor_up: 0.45
-  edge_floor_down: 0.45
+  # Chosen 2026-12-23 by replay on recorded offers (scripts/dev/replay.py), Sep-Dec 2026:
+  # floor 0.55, stop 20%, from 120 s: +1.6% a trade [-2.7, +6.3], 67 trades; the settings
+  # before (floor 0.45, stop 40%, from 300 s): -4.1%. Best of thousands tried, so part of
+  # it is luck. Not proven until real trades agree.
+  edge_floor_up: 0.55
+  edge_floor_down: 0.55
   tp_percentage: 0.30
   max_entry_price: 0.95
   friction_pct: 0.0
   trail_activation: 0.0
   trail_distance: 0.0
-  stop_loss_pct: 0.40
+  stop_loss_pct: 0.20
   signature_type: 1
   max_slippage_pct: 0.02
   require_confirmation: false
@@ -292,7 +286,7 @@ live:
   order_size_pct: 0.06
   min_order_size_usd: 5.75
   min_position_shares: 5.75
-  no_trade_first_seconds: 300
+  no_trade_first_seconds: 120
   no_trade_last_seconds: 180
   live_recheck_delay_seconds: 1.0
   live_entry_spot_recheck_enabled: true
@@ -300,14 +294,6 @@ live:
   # Real entries also accept the free price (exchange median levelled to GMX's copy
   # of Chainlink), not only Polymarket's paid Chainlink feed. User decision 2026-12-23.
   accept_gmx_spot_for_entry: true
-  live_entry_order_retries: 5
-  # Retry window aligned to the 30s mirror-signal TTL (was 60s): a doomed retry
-  # storm past the signal's validity only blocked the event loop. Faster 5s
-  # cadence fits more good-faith attempts inside the valid window for transient
-  # blips, while the CLOB taker-health flag fast-fails genuine outages.
-  live_entry_retry_window_seconds: 30.0
-  live_entry_retry_delay_seconds: 5.0
-  live_entry_retry_price_guard: 0.02
   # CLOB taker-health gate (writes the shared flag on real order rejections;
   # reads it + the read-only clob_reads probe before each entry).
   clob_health_gate_enabled: true
@@ -326,7 +312,6 @@ live:
   availability_gate_min_confidence: "confirmed"
   availability_coalesce_gap_seconds: 120.0
   availability_ledger_path: "results/availability_ledger.csv"
-  availability_events_path: "results/availability_events.csv"
   shared_availability_ledger_path: "results/shared_availability_ledger.csv"
   tp_fill_balance_recheck_seconds: 2.0
   post_cancel_reconcile_seconds: 3.0
@@ -348,7 +333,6 @@ live:
   local_prob_eval_enabled: true
   local_eval_event_max_age_s: 30.0
   local_eval_spot_max_age_s: 2.0
-  staged_finalize_fresh_prob: true
   ipc_backend: "redis"
   redis_url: "redis://redis:6379/0"
   redis_stream: "market.calibration"
@@ -396,6 +380,7 @@ live:
   export_legacy_files: true
   sqlite_db_file: "results/db/15m_paper.sqlite"
   live_sqlite_db_file: "results/db/15m_live.sqlite"
-  log_orderbook: true
+  # Off: one top-of-book row a minute, already in the live tick log every ~1.5 s.
+  log_orderbook: false
   mirror_signal_audit_file: "results/15m_mirror_signal_audit.csv"
   mirror_signal_audit_current_file: "results/15m_mirror_signal_audit.current.csv"

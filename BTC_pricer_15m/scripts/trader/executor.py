@@ -470,33 +470,3 @@ class Executor(ABC):
         raise TimeoutError(
             f"Order {order_id} not found on book within {timeout_seconds}s"
         )
-
-    def validate_position_readable(self, token_id: str) -> float:
-        """Validate that position can be read for a token.
-
-        Performs two consecutive reads and ensures they're consistent.
-
-        Args:
-            token_id: Token ID to check position for.
-
-        Returns:
-            The position value if readable.
-
-        Raises:
-            RuntimeError: If position cannot be determined or reads are inconsistent.
-        """
-        try:
-            position1 = self.get_position(token_id, strict=True)
-            time.sleep(0.5)  # Brief delay between reads
-            position2 = self.get_position(token_id, strict=True)
-
-            # Check for consistent reads (allow small variance)
-            if abs(position1 - position2) > 0.001:
-                raise RuntimeError(
-                    f"Inconsistent position reads: {position1} vs {position2}"
-                )
-            return position1
-        except RuntimeError:
-            raise
-        except Exception as e:
-            raise RuntimeError(f"Position detection failed: {e}")

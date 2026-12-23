@@ -192,41 +192,6 @@ class RedisMarketContextPublisher:
             pass
 
 
-class RedisMarketContextCache:
-    def __init__(
-        self,
-        *,
-        redis_url: str = DEFAULT_REDIS_URL,
-        latest_key: str = DEFAULT_LATEST_KEY,
-    ) -> None:
-        self.redis_url = redis_url
-        self.latest_key = latest_key
-        self._client = _redis_from_url(redis_url)
-
-    def latest(self, *, current_only: bool = True) -> Optional[MarketContextTick]:
-        try:
-            raw = self._client.get(self.latest_key)
-        except Exception as exc:  # noqa: BLE001
-            log.debug("redis market context latest failed: %s", exc)
-            return None
-        if not raw:
-            return None
-        try:
-            tick = MarketContextTick.from_json(raw)
-        except Exception as exc:  # noqa: BLE001
-            log.warning("invalid redis market context payload: %s", exc)
-            return None
-        if current_only and not tick.is_current():
-            return None
-        return tick
-
-    def close(self) -> None:
-        try:
-            self._client.close()
-        except Exception:  # noqa: BLE001
-            pass
-
-
 def _redis_from_url(redis_url: str):
     try:
         import redis  # type: ignore

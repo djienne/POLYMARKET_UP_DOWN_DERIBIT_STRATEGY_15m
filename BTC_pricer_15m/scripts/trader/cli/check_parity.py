@@ -13,7 +13,7 @@ This script:
 * Reads ``results/15m_live_trades.csv`` (single-trader rows, no
   ``instance_id`` column).
 * Reads ``results/trades.csv`` and filters to the configured grid
-  instance (default 1271, the live-mirror).
+  instance (default: the one with the live settings in config.yaml).
 * For each live row whose ``opened_at >= --since``, finds the
   matching grid ENTRY by direction + opened-at within ±60s + entry
   price within ±$0.05.
@@ -378,8 +378,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument(
         "--instance",
         type=int,
-        default=1271,
-        help="Grid instance_id mirroring live params (default: 1271)",
+        help="Grid instance_id mirroring live params (default: resolved from config.yaml)",
     )
     parser.add_argument(
         "--since",
@@ -415,6 +414,14 @@ def main(argv: Optional[list[str]] = None) -> int:
         help="Print mismatches only; suppress the OK summary on success",
     )
     args = parser.parse_args(argv)
+    if args.instance is None:
+        from scripts.trader.config import GridConfig, TraderConfig
+        from scripts.trader.mirror_control import resolve_mirror_instance_id
+
+        cfg = Path("config.yaml")
+        args.instance = resolve_mirror_instance_id(
+            grid_config=GridConfig.from_json(cfg), live_config=TraderConfig.from_json(cfg),
+        )
 
     since: Optional[datetime] = None
     if args.since:

@@ -25,7 +25,6 @@ from scripts.polymarket_btc_15m import (
     extract_market_data,
     find_active_15m_market,
     get_binance_price_at,
-    get_current_btc_price,
     _is_sane_btc_price,
 )
 from scripts.polymarket_edge import run_terminal_script
@@ -72,7 +71,7 @@ POLYMARKET_FRESHNESS_MIN_S: float = 30.0
 POLYMARKET_CAPTURE_MAX_S: float = 300.0
 
 
-DEFAULT_CONFIG_PATH = Path("config_calc.json")
+DEFAULT_CONFIG_PATH = Path("config.yaml")
 DEFAULT_SOURCE_LABEL = "shared_calc"
 WORKER_TERMINAL_PATH = Path("results/terminal_data.shared_calc.json")
 HEALTH_PATH = Path("results/calc_daemon.health")
@@ -539,7 +538,6 @@ def _resolve_active_market_context(
     chainlink: Optional[ChainlinkPriceFeed] = None,
     locked_barriers: Optional[dict] = None,
     archive: Optional[ChainlinkArchive] = None,
-    chain_broken_markets: Optional[set] = None,
     polymarket: Optional[PolymarketPTB] = None,
     status: Optional[dict] = None,
     twap_reads: Optional[dict] = None,
@@ -625,13 +623,6 @@ def _resolve_active_market_context(
     if barrier is None or barrier <= 0:
         _diag("barrier_invalid", True)
         return None
-
-    # Chain-break gate: if this market's strike was flagged as broken
-    # (settlement of prev market disagrees with this strike at the
-    # boundary), publish source="chain_broken" so consumers' barrier_
-    # confirmed evaluates False → no entries on the suspect market.
-    if contract.payoff_kind != TWAP_PAYOFF and chain_broken_markets is not None and market_id in chain_broken_markets:
-        source = "chain_broken"
 
     _diag(None, True)
     return MarketContext(
@@ -765,20 +756,6 @@ class CalcDaemon:
                 )
             except Exception as exc:  # noqa: BLE001
                 log.warning("market context publisher disabled: %s", exc)
-        # Hard cap on how long past window-end we keep retrying.
-        self._settlement_max_wait_s: float = 300.0
-        # Markets whose chainlink strike disagrees with the previous market's
-        # settlement at the boundary timestamp by more than the tolerance
-        # below. By construction (both = "first chainlink at-or-after the
-        # same boundary") they should match exactly. When they don't,
-        # something has gone wrong on the calc side and we don't trust
-        # this market's strike — entries blocked until the next clean
-        # chain transition.
-        self._chain_broken_markets: set[str] = set()
-        # Half-cent tolerance covers floating-point roundtrip noise. For
-        # chainlink (8 on-chain decimals) the values should agree to the
-        # last decimal, so anything wider is a real anomaly.
-        self._chain_tolerance_usd: float = 0.005
         self._restore_settlement_state_from_disk()
         self._archive: Optional[ChainlinkArchive] = None
         if self.config.polygon_rpc_urls:
@@ -836,9 +813,8 @@ class CalcDaemon:
         mid-market: without it, the buffer would have aged out the
         original chainlink point and we'd recapture a later (wrong) one.
         """
-        barriers, pending, chain_broken = self._market_orchestrator.restore_state()
+        barriers, pending = self._market_orchestrator.restore_state()
         self._market_barriers.update(barriers)
-        self._chain_broken_markets.update(chain_broken)
         for market_id, item in pending.items():
             self._pending_settlements[market_id] = (
                 item.window_start,
@@ -879,108 +855,6 @@ class CalcDaemon:
         if not wrote:
             return
         log.info("settlement strike persisted for %s: $%.2f", market_id, strike)
-        # Chain-consistency: previous market's settlement (if already
-        # finalized) must equal this market's strike — both come from the
-        # same chainlink emission at the boundary timestamp.
-        if contract_metadata is not None:
-            return  # an averaging payoff need not equal the next market's PTB
-        self._verify_chain_consistency(
-            market_id=market_id,
-            window_start=window_start,
-            window_end=window_end,
-            strike=float(strike),
-            settlement_price=None,
-        )
-
-    def _verify_chain_consistency(
-        self,
-        *,
-        market_id: str,
-        window_start: datetime,
-        window_end: datetime,
-        strike: Optional[float],
-        settlement_price: Optional[float],
-    ) -> None:
-        """Structural invariant: settlement of market N == strike of market
-        N+1 (both = "first chainlink at-or-after the same boundary
-        timestamp"). Tolerance ``_chain_tolerance_usd`` covers float noise;
-        anything wider marks the *suspect* market for blocking.
-
-        On break, the suspect market_id is added to
-        ``_chain_broken_markets``. Subsequent emissions for that market
-        publish ``barrier_source="chain_broken"`` instead of "chainlink",
-        which causes consumer ``barrier_confirmed`` to evaluate False —
-        no entries on that market. The next market resumes normally if
-        its own chain is consistent."""
-        try:
-            tol = self._chain_tolerance_usd
-            # Case A: just wrote the STRIKE of market_id. Compare against
-            # the previous market's already-finalized settlement.
-            if strike is not None:
-                prev_window_end_iso = window_start.isoformat()
-                prev = self._find_settlement_at("window_end_iso", prev_window_end_iso)
-                if prev is not None:
-                    prev_settle = prev.get("settlement_price")
-                    if prev_settle is not None:
-                        delta = strike - float(prev_settle)
-                        if abs(delta) > tol:
-                            self._chain_broken_markets.add(market_id)
-                            log.critical(
-                                "CHAIN_BREAK: prev market %s settlement=$%.4f "
-                                "vs new market %s strike=$%.4f (delta=$%+.4f, "
-                                "tol=$%.4f) at boundary %s — BLOCKING %s "
-                                "from new entries; will resume on next clean "
-                                "chain transition",
-                                prev.get("market_id"), float(prev_settle),
-                                market_id, strike, delta, tol,
-                                window_start.isoformat(), market_id,
-                            )
-                            self._mark_strike_chain_broken(market_id)
-
-            # Case B: just wrote the SETTLEMENT of market_id. Compare
-            # against the next market's already-locked strike. The
-            # SUSPECT market is the next one (its strike is the one that
-            # disagrees with the resolution-source value we just captured).
-            if settlement_price is not None:
-                next_window_start_iso = window_end.isoformat()
-                nxt = self._find_settlement_at("window_start_iso", next_window_start_iso)
-                if nxt is not None:
-                    next_strike = nxt.get("strike")
-                    next_market_id = nxt.get("market_id")
-                    if next_strike is not None and next_market_id:
-                        delta = float(next_strike) - settlement_price
-                        if abs(delta) > tol:
-                            self._chain_broken_markets.add(next_market_id)
-                            log.critical(
-                                "CHAIN_BREAK: market %s settlement=$%.4f "
-                                "vs next market %s strike=$%.4f (delta=$%+.4f, "
-                                "tol=$%.4f) at boundary %s — BLOCKING %s "
-                                "from new entries; will resume on next clean "
-                                "chain transition",
-                                market_id, settlement_price,
-                                next_market_id, float(next_strike), delta, tol,
-                                window_end.isoformat(), next_market_id,
-                            )
-                            self._mark_strike_chain_broken(next_market_id)
-        except Exception as exc:  # noqa: BLE001
-            log.warning("chain-consistency check failed (non-fatal): %s", exc)
-
-    def _find_settlement_at(self, key: str, iso: str) -> Optional[dict]:
-        """Find a settlement file whose `key` field equals `iso`.
-
-        Linear scan over the settlements dir; the dir is bounded (one
-        file per market and we GC eventually) so this stays cheap.
-        """
-        return self._market_orchestrator.find_market_at(key=key, iso=iso)
-
-    def _mark_strike_chain_broken(self, market_id: str) -> None:
-        """Rewrite the affected market's settlement file with
-        ``strike_source="chain_broken"`` so downstream readers (dashboard,
-        manual audit) see the suspect status."""
-        try:
-            self._market_orchestrator.mark_chain_broken(market_id)
-        except OSError as exc:
-            log.warning("could not rewrite %s as chain_broken: %s", market_id, exc)
 
     def _enqueue_old_market_for_settlement(self, old_market_id: str) -> None:
         """When a new market is detected, enqueue the previous market for
@@ -1066,52 +940,6 @@ class CalcDaemon:
         for market_id in resolved:
             self._pending_settlements.pop(market_id, None)
             self._last_resolution_poll.pop(market_id, None)
-
-    def _mark_settlement_abandoned(self, market_id: str, reason: str) -> None:
-        try:
-            self._market_orchestrator.mark_abandoned(market_id, reason=reason)
-        except OSError as exc:
-            log.warning("failed to persist abandoned settlement for %s: %s", market_id, exc)
-
-    def _finalize_settlement(
-        self,
-        market_id: str,
-        window_start: datetime,
-        window_end: datetime,
-        strike: float,
-        strike_offset_s: Optional[float],
-        settlement_price: float,
-        settlement_offset_s: float,
-        settlement_source: str = "chainlink",
-    ) -> None:
-        try:
-            self._market_orchestrator.finalize(
-                market_id=market_id,
-                window_start=window_start,
-                window_end=window_end,
-                strike=strike,
-                strike_offset_s=strike_offset_s,
-                settlement_price=settlement_price,
-                settlement_offset_s=settlement_offset_s,
-                settlement_source=settlement_source,
-            )
-            log.info(
-                "settlement finalized for %s: strike=$%.2f final=$%.2f (offset %.1fs) "
-                "→ %s wins",
-                market_id, strike, settlement_price, settlement_offset_s,
-                "DOWN" if settlement_price < strike else "UP",
-            )
-        except OSError as exc:
-            log.warning("failed to write settlement for %s: %s", market_id, exc)
-        # Chain consistency: now that this market's settlement is known,
-        # check it against the next market's strike (if already locked).
-        self._verify_chain_consistency(
-            market_id=market_id,
-            window_start=window_start,
-            window_end=window_end,
-            strike=None,
-            settlement_price=float(settlement_price),
-        )
 
     def run_forever(self) -> None:
         log.info(
@@ -1320,7 +1148,6 @@ class CalcDaemon:
             chainlink=self._chainlink,
             locked_barriers=self._market_barriers,
             archive=self._archive,
-            chain_broken_markets=self._chain_broken_markets,
             polymarket=self._polymarket,
             status=status,
             twap_reads=self._twap_reads,

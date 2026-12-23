@@ -1,6 +1,7 @@
 """Tests for Chainlink price feed and price sanity checks."""
 
 import json
+import os
 import time
 import pytest
 from datetime import datetime, timezone, timedelta
@@ -305,6 +306,7 @@ class TestChainlinkFeedHealth:
 
 
 @pytest.mark.slow
+@pytest.mark.skipif(not os.environ.get("CHAINLINK_API_KEY"), reason="this feed needs a paid Chainlink key")
 class TestChainlinkFeedLive:
     """Integration tests requiring live network. Run with: pytest -m slow"""
 

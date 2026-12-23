@@ -56,7 +56,7 @@ class _StubLiveExec:
         self.proceeds_to_return = proceeds_to_return
         self.proceeds_calls: list = []
 
-    def get_proceeds_from_trades(self, *, order_id, token_id, since_timestamp, target_shares):
+    def get_proceeds_from_trades(self, *, order_id, token_id, since_timestamp, target_shares, retry=True):
         self.proceeds_calls.append({
             "order_id": order_id,
             "token_id": token_id,

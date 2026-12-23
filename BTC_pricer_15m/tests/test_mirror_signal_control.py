@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from scripts.trader.config import GridConfig, TraderConfig
-from scripts.trader.executor import OrderResult
+from scripts.trader.executor import CancelResult, OrderResult
 from scripts.trader.mirror_control import (
     MirrorTradeSignal,
     RedisMirrorSignalSubscriber,
@@ -49,6 +49,7 @@ class _Exec:
         self.positions: dict[str, float] = {}
         self.orders: dict[str, dict] = {}
         self.cancelled: list[str] = []
+        self.gone: dict[str, dict] = {}  # orders the venue no longer has, with their last status
         self.sold: list[tuple[str, float]] = []
         self.best_bid = 0.40
         self.best_ask = 0.42
@@ -60,7 +61,7 @@ class _Exec:
         self.proceeds_from_trades: float | None = None
 
     def get_order_status(self, order_id):
-        return self.orders.get(order_id, {"status": "live", "size_matched": 0})
+        return self.gone.get(order_id) or self.orders.get(order_id, {"status": "live", "size_matched": 0})
 
     def cancel_order(self, order_id):
         self.cancelled.append(order_id)
@@ -68,6 +69,11 @@ class _Exec:
             return False
         self.orders[order_id] = {"status": "cancelled"}
         return True
+
+    def cancel_order_detailed(self, order_id, retries=3):
+        if order_id in self.gone:
+            return CancelResult(success=False, terminal_absent=True, reason="order can't be found")
+        return CancelResult(success=self.cancel_order(order_id))
 
     def get_position(self, token_id, strict=False):
         if strict and self.position_error is not None:
@@ -220,29 +226,17 @@ def _signal(
     )
 
 
-def test_mirror_instance_auto_resolves_current_live_params_to_1271():
+def test_live_settings_have_exactly_one_paper_twin():
+    # Live only trades what its paper twin signals: new live settings need a grid value.
     root = Path(__file__).resolve().parents[1]
     grid_cfg = GridConfig.from_json(root / "config.yaml")
     live_cfg = TraderConfig.from_json(root / "config.yaml")
 
-    assert resolve_mirror_instance_id(
-        grid_config=grid_cfg,
-        live_config=live_cfg,
-        requested="auto",
-    ) == 1271
-
-
-def test_current_live_params_with_sl20_resolve_to_815():
-    root = Path(__file__).resolve().parents[1]
-    grid_cfg = GridConfig.from_json(root / "config.yaml")
-    live_cfg = TraderConfig.from_json(root / "config.yaml")
-    live_cfg.stop_loss_pct = 0.20
-
-    assert resolve_mirror_instance_id(
-        grid_config=grid_cfg,
-        live_config=live_cfg,
-        requested="auto",
-    ) == 815
+    twin = grid_cfg.generate_params()[resolve_mirror_instance_id(
+        grid_config=grid_cfg, live_config=live_cfg, requested="auto")]
+    assert (twin.alpha_up, twin.floor_up, twin.tp_percentage, twin.stop_loss_pct) == (
+        live_cfg.edge_alpha_up, live_cfg.edge_floor_up, live_cfg.tp_percentage, live_cfg.stop_loss_pct)
+    assert grid_cfg.no_trade_first_seconds == live_cfg.no_trade_first_seconds
 
 
 def test_mirror_control_rejects_local_entry_footgun(tmp_path):
@@ -687,6 +681,55 @@ def test_mirror_stop_loss_cancel_failure_is_retryable(tmp_path, monkeypatch):
     assert trader.state.has_processed_mirror_signal(signal.signal_id)
     assert trader.state.open_positions == []
     assert trader.state.closed_positions[0].result == TradeResult.STOP_LOSS
+
+
+def test_mirror_stop_loss_sells_when_the_venue_no_longer_has_the_tp(tmp_path, monkeypatch):
+    # It used to count as a failed cancel: no stop-loss at all until the signal expired.
+    monkeypatch.setattr("scripts.trader.single_trader.time.sleep", lambda _: None)
+    executor = _Exec()
+    executor.positions["up-token"] = 10.0
+    executor.gone["tp-1"] = {"status": "expired"}
+    trader = _trader(tmp_path, executor)
+    pos = _position()
+    pos.tp_order_id = "tp-1"
+    trader.state.open_positions.append(pos)
+
+    trader._process_mirror_signal(_signal(trader, "STOP_LOSS"), None)
+
+    assert executor.sold == [("up-token", 10.0)]
+    assert trader.state.closed_positions[0].result == TradeResult.STOP_LOSS
+
+
+@pytest.mark.parametrize("event", ["STOP_LOSS", "TP_FILLED"])
+def test_mirror_exit_books_a_tp_that_already_sold_at_its_own_price(tmp_path, monkeypatch, event):
+    monkeypatch.setattr("scripts.trader.single_trader.time.sleep", lambda _: None)
+    executor = _Exec()
+    executor.gone["tp-1"] = {"status": "matched", "price": 0.72, "size_matched": 10.0}
+    trader = _trader(tmp_path, executor, dry_tp_signal_action="immediate_market_exit")
+    pos = _position()
+    pos.tp_order_id = "tp-1"
+    trader.state.open_positions.append(pos)
+
+    trader._process_mirror_signal(_signal(trader, event), None)
+
+    assert executor.sold == []
+    trade = trader.state.closed_positions[0]
+    assert (trade.result, trade.proceeds) == (TradeResult.TP_FILLED, pytest.approx(7.2))
+    assert trader._mirror_subscriber.acks[-1][1] == "accepted"
+
+
+@pytest.mark.parametrize("reason", ["stale_probability", "stale_probability_spot"])
+def test_entry_signal_waits_for_a_fresh_tick_instead_of_being_dropped(tmp_path, reason):
+    trader = _trader(tmp_path)
+    answers = [EntryAttemptResult(rejection_reason=reason), EntryAttemptResult(position=_position())]
+    trader.execute_entry = lambda opportunity: answers.pop(0)
+    trader.config.mirror_signal_entry_retry_delay_seconds = 0.0
+    tick = make_tick(market_id="btc-updown-15m-1778458500", spot_source="polymarket_rtds")
+
+    trader._process_mirror_signal(_signal(trader, "ENTRY"), tick)
+    assert trader._mirror_subscriber.acks[-1] == ("sig-entry", "retryable", f"entry_retryable:{reason}")
+    trader._drain_pending_async_mirror_entries(tick)
+    assert trader._mirror_subscriber.acks[-1][1:] == ("accepted", "entered")
 
 
 def test_mirror_stop_loss_no_bid_is_retryable(tmp_path):

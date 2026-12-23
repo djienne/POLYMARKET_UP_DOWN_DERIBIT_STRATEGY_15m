@@ -3,9 +3,9 @@
 ## Scope and sources
 
 - `BTC_pricer_15m/`: calc, grid, live, market data and persistence.
-- `POLYMARKET_STREAMING_DASHBOARD_15m/`: dashboard and restricted model-log adapter.
+- `POLYMARKET_STREAMING_DASHBOARD_15m/`: dashboard source, native use only (no container).
 - [OPERATIONS.md](OPERATIONS.md) is the runbook. `BTC_pricer_15m/config.yaml` is
-  canonical configuration; `BTC_pricer_15m/scripts/stack_services.py` defines all eight services.
+  canonical configuration; `BTC_pricer_15m/scripts/stack_services.py` defines the six services.
 - Preserve concurrent edits, live history and old experiment evidence. Never
   persist credentials or treat a historical account balance as current authority.
 
@@ -13,20 +13,15 @@
 
 Run builds, tests, smoke checks and runtime verification through Docker from
 `BTC_pricer_15m/`. Do not use native Windows pytest/npm runs as verification.
-After every code change, rebuild and run the full relevant suite; changes across
-projects/shared runtime configuration require both suites:
+After every code change, rebuild and run the full suite:
 
 ```powershell
 docker compose --profile local-live build
 docker compose run --rm --no-deps -v /app/results calc python -m pytest
-docker compose run --rm --no-deps dashboard python -m pytest
-docker compose run --rm --no-deps dashboard python -m pyflakes app tests ../manage.py ../live_manager.py ../management_tests
 ```
 
-Calc pytest includes mandatory pyflakes undefined-name checks. Dashboard pytest
-includes its management tests; its Docker build runs frontend behavior tests and
-TypeScript/Vite compilation. The anonymous `/app/results` volume isolates calc
-tests from production history. Use isolated results/config paths for diagnostic
+Calc pytest includes mandatory pyflakes undefined-name checks. The anonymous
+`/app/results` volume isolates tests from production history. Use isolated results/config paths for diagnostic
 fixtures. Tests of mocks alone do not establish scientific correctness.
 
 Before considering a code change complete, rebuild/recreate the full authorized
@@ -57,6 +52,35 @@ change detection and event publication; HTTP/WebSocket snapshots read their cach
 Dashboard never receives a Docker socket; its internal logs adapter only exposes
 fixed-container model probability lines.
 
+## Strategy: what is measured
+
+- The rule is strict on purpose: the price must be at least 0.55 and the model far
+  above it, which gives about two entries every three days. A day without a trade is normal. To tell
+  "quiet" from "broken", use `HELPERS/fleet_health.ps1` (its order rows ask the venue).
+- Real money runs on the free price (`accept_gmx_spot_for_entry`), because the paid
+  Chainlink feed is not worth it here.
+- Test any setting on the recorded ticks with `BTC_pricer_15m/scripts/dev/replay.py`
+  (14 s for a month; its header lists the traps that once gave a fake 98% win rate).
+- Replay from 5 September to 23 December 2026, fees and real offers included: the old
+  live settings lost 4.1% per trade (95% range -12.8 to +5.1, 53 trades). The settings
+  used since 23 December 2026 (floor 0.55, stop-loss 20%, entries from 120 s) made +1.6%
+  (-2.7 to +6.3, 67 trades), and -0.6% if every fill is 1 cent worse. **No proven profit.**
+- Settings picked on past months only made +2.4% +/- 5.0% in the next month (34 trades).
+  The market price forecasts better than our model in every month (error 0.1900 against
+  0.1951), and the model adds nothing once the price is known (weight 0.01 +/- 0.10).
+- If a change is wanted, the next one to test is a floor of 0.85: +4.5% on 48 trades, and
+  the daily bot also does best there. It needs its own paper variant first, because
+  live only follows a paper twin with the same settings.
+- Paper enters only if the edge survives a price 2 cents worse, and live follows paper. The
+  replay copies this (`--margin`). Checked against paper on 23 December: 168 entries to
+  paper's 180, 138 the same. When you change the replay, compare both ways: entries it
+  misses and entries it invents.
+- `results/15m_live_tick_eval.current*.csv[.gz]` is the only tick record, one row per live
+  tick, compressed every 64 MB. The replay depends on it: keep it, and do not add a second
+  log of the same prices.
+- An entry refused because its price or probability is over 2 s old is tried again on the
+  next tick. Raising the 2 s limit measured worse.
+
 ## Scientific/accounting boundaries
 
 Calibration schema v5 carries payoff, market fee/contract metadata and input
@@ -68,7 +92,7 @@ or use next-market strikes as settlement ground truth.
 The current grid has 1296 combinations and experiment `twap_v5_20260905`. Do not
 mix legacy terminal-payoff results into it. Compare live with its exact parameter
 mirror or live-shadow; resolve the mirror from current config rather than a
-historical instance number. Current entry blocks are first 300 / final 180 seconds.
+historical instance number. Entries are blocked in the first 120 and final 180 seconds.
 
 Keep cash, realized trading PnL and dated account equity distinct. Reconcile against
 authenticated account evidence before modifying live records. `pnl_mean_to_sd`

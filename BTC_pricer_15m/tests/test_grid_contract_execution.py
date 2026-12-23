@@ -87,6 +87,15 @@ def test_independent_tp_requires_quantity_above_limit_and_does_not_pay_taker_fee
     assert events[0].pnl == pytest.approx(pos.shares * pos.tp_price - pos.cost_basis)
 
 
+def test_tp_at_99_cents_fills_although_the_delayed_book_is_shifted_down(clock):
+    inst = instance()
+    inst.on_tick(tick(book([(0.9, 1000)]), probability=0.99))
+    assert inst.position.tp_price == 0.99
+    now = tick(book([(1.0, 1)], [(0.99, 1000)]))
+    now = replace(now, up_order_book_delayed=book([(1.0, 1)], [(0.99 - 0.02, 1000)]))
+    assert [e.event for e in inst.on_tick(now)] == ["TP_FILLED"]
+
+
 def test_failed_capacity_tp_does_not_consume_other_instances_depth(clock):
     inst = instance(liquidity_mode="capacity_aware")
     inst.on_tick(tick(book([(0.4, 100), (0.6, 1000)])))

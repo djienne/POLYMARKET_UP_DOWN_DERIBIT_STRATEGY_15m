@@ -12,24 +12,7 @@ from .time_parser import (
 )
 
 
-def __getattr__(name):
-    """Lazy import of sanity_checks to avoid circular imports."""
-    if name == "SanityChecker":
-        from .sanity_checks import SanityChecker
-        return SanityChecker
-    elif name == "CheckStatus":
-        from .sanity_checks import CheckStatus
-        return CheckStatus
-    elif name == "SanityCheckResult":
-        from .sanity_checks import SanityCheckResult
-        return SanityCheckResult
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
 __all__ = [
-    "SanityChecker",
-    "CheckStatus",
-    "SanityCheckResult",
     "FitStats",
     "calculate_fit_stats",
     "calculate_iv_error_stats",

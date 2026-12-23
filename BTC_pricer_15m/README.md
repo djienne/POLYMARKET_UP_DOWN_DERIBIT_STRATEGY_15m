@@ -23,7 +23,7 @@ and spot observations, including a check after signing immediately before postin
 TWAP pricing waits briefly for a new source observation after fitting; stale or
 missing updates skip the calculation. The two-second entry limit is unchanged.
 See the runbook for the timing budgets and producer/consumer freshness diagnostics.
-The first 300 and final 180 seconds of a market are blocked by configuration.
+The first 120 and final 180 seconds of a market are blocked by configuration.
 
 Expiry accounting uses the resolved Polymarket token payout. A winning token
 pays one collateral unit and a losing token zero. Without a measured final BTC

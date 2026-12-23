@@ -1003,7 +1003,7 @@ class SSVISurfaceFitter:
         self.eta_bounds = eta_bounds
         self.lam_bounds = lam_bounds
         self.maxiter = maxiter
-        self.workers = min(workers, 4)  # Cap at 4 per CLAUDE.md
+        self.workers = min(workers, 4)  # Cap at 4
         self.use_relative_error = use_relative_error
         self.fallback_to_independent = fallback_to_independent
         self.min_acceptable_surface_r2 = min_acceptable_surface_r2

@@ -69,8 +69,7 @@ class SignedTransport:
 def make_trader(tmp_path):
     executor = LiveExecutor(private_key=FIXTURE_KEY)
     trader = _trader(
-        tmp_path, executor=executor, live_entry_order_retries=5,
-        live_entry_retry_delay_seconds=0, live_entry_retry_window_seconds=30,
+        tmp_path, executor=executor,
         clob_health_gate_enabled=False, availability_ledger_enabled=False,
         persistence_backend="sqlite", live_sqlite_db_file=tmp_path / "live.sqlite",
     )
@@ -188,14 +187,52 @@ def test_stale_cancel_rechecks_late_fill_instead_of_discarding_it(tmp_path, monk
     def cancel(_):
         venue.balance = 6.0
         venue.status = {"status": "cancelled", "size_matched": "6", "price": "0.55"}
-        return True
-    monkeypatch.setattr(trader.executor, "cancel_order", cancel)
+        return CancelResult(success=True)
+    monkeypatch.setattr(trader.executor, "cancel_order_detailed", cancel)
     monkeypatch.setattr(trader, "_place_backup_tp_order", lambda *a, **k: None)
     trader.executor._post_cancel_reconcile_seconds = 0
     trader._reconcile_pending_entry()
     assert trader.state.pending_entry is None
     assert trader.state.open_positions[0].shares == 6.0
     assert len(venue.posts) == 1
+
+
+def test_order_the_venue_never_received_stops_blocking_entries(tmp_path, monkeypatch):
+    trader, venue, opportunity = make_trader(tmp_path)
+    trader.execute_entry(opportunity)
+    monkeypatch.setattr(trader.executor, "cancel_order_detailed",
+                        lambda _: CancelResult(success=False, terminal_absent=True, reason="order can't be found"))
+    trader.executor._post_cancel_reconcile_seconds = 0
+    trader._reconcile_pending_entry()
+    assert trader.state.pending_entry is not None  # too early to call it lost
+    trader.state.pending_entry["created_at"] = (datetime.now(timezone.utc) - timedelta(seconds=121)).isoformat()
+    trader._reconcile_pending_entry()
+    assert trader.state.pending_entry is None
+
+
+def test_buy_found_resting_is_cancelled_after_its_fill_window(tmp_path, monkeypatch):
+    trader, venue, opportunity = make_trader(tmp_path)
+    trader.execute_entry(opportunity)
+    venue.status = {"status": "live", "size_matched": "0", "price": "0.55"}
+    cancelled = []
+    monkeypatch.setattr(trader.executor, "cancel_order_detailed",
+                        lambda order_id: cancelled.append(order_id) or CancelResult(success=False))
+    trader.state.pending_entry["created_at"] = (datetime.now(timezone.utc) - timedelta(seconds=3)).isoformat()
+    trader._reconcile_pending_entry()
+    assert len(cancelled) == 1
+
+
+def test_late_cancel_confirmation_is_not_ambiguous(tmp_path):
+    trader, venue, _ = make_trader(tmp_path)
+    executor = trader.executor
+    executor._post_cancel_reconcile_seconds, executor._post_cancel_reconcile_poll_seconds = 0.2, 0.01
+    answers = iter([{"status": "live"}, {"status": "cancelled"}])
+    last = {}
+    executor.get_order_status = lambda _: last.update(next(answers, {})) or dict(last)
+    executor.get_position = lambda *a, **k: 0.0
+    executor.get_trades = lambda *a, **k: []
+    assert executor._post_cancel_buy_reconcile(
+        order_id="0x1", token_id="123", fallback_price=0.55, pre_balance=0.0) is None
 
 
 @pytest.mark.parametrize("slow_stage", ["sign", "persist"])
@@ -311,8 +348,7 @@ def _held_entry_permit(trader):
 
 def test_lease_lost_while_entry_is_in_flight_never_posts(tmp_path, monkeypatch):
     # Lease renewal fails on its own thread while the main loop is between the
-    # entry gates and the POST: the pre-POST check must refuse, and the retry
-    # loop must not sign another order.
+    # entry gates and the POST: the pre-POST check must refuse.
     trader, venue, opportunity = make_trader(tmp_path)
     permit = _held_entry_permit(trader)
     original_sign = venue.create_order
@@ -328,41 +364,15 @@ def test_lease_lost_while_entry_is_in_flight_never_posts(tmp_path, monkeypatch):
     assert trader.execute_entry(opportunity).rejection_reason == "entry_permit_revoked"
 
 
-@pytest.mark.parametrize("lost_at", ["after_rejected_post", "retry_signing"])
-def test_lease_lost_inside_retry_loop_stops_the_retry_post(tmp_path, monkeypatch, lost_at):
+def test_rejected_post_is_not_sent_again_with_the_same_tick(tmp_path, monkeypatch):
     trader, venue, opportunity = make_trader(tmp_path)
-    permit = _held_entry_permit(trader)
     def explicit_rejection(signed, order_type):
         venue.posts.append((signed, None))
-        if lost_at == "after_rejected_post":
-            permit.clear()
         return {"success": False, "errorMsg": "fixture: order not matched"}
     monkeypatch.setattr(venue, "post_order", explicit_rejection)
-    original_sign = venue.create_order
-    signed_orders = []
-    def sign(*args, **kwargs):
-        signed_orders.append(args)
-        if lost_at == "retry_signing" and len(signed_orders) == 2:
-            permit.clear()  # retry already passed retry_still_safe()
-        return original_sign(*args, **kwargs)
-    monkeypatch.setattr(venue, "create_order", sign)
-    result = trader.execute_entry(opportunity)
-    assert not result.entered
-    assert len(venue.posts) == 1  # live_entry_order_retries=5 would otherwise retry
-    assert len(signed_orders) == (1 if lost_at == "after_rejected_post" else 2)
+    assert not trader.execute_entry(opportunity).entered
+    assert len(venue.posts) == 1
     assert trader.state.pending_entry is None
-
-
-def test_held_entry_permit_retries_an_explicit_rejection(tmp_path, monkeypatch):
-    # Control for the test above: with the lease held, the same rejection is retried.
-    trader, venue, opportunity = make_trader(tmp_path)
-    _held_entry_permit(trader)
-    def explicit_rejection(signed, order_type):
-        venue.posts.append((signed, None))
-        return {"success": False, "errorMsg": "fixture: order not matched"}
-    monkeypatch.setattr(venue, "post_order", explicit_rejection)
-    trader.execute_entry(opportunity)
-    assert len(venue.posts) == 6
 
 
 @pytest.mark.parametrize("version", ["v2", "v1"])

@@ -29,7 +29,7 @@ from scripts.polymarket_btc_15m import (
 from .config import TraderConfig
 from .data_feed import TickData
 from .executor import Executor
-from .contracts import entry_inputs_valid, fee_for_fill
+from .contracts import book_age_seconds, entry_inputs_valid, fee_for_fill
 from .executor_paper import PaperExecutor
 from .executor_live import LiveExecutor
 from .market_orchestrator import MarketOrchestrator
@@ -102,11 +102,16 @@ _RETRYABLE_MIRROR_ENTRY_ERROR_TOKENS = (
     "max retries exceeded",
     "rate limit",
     "too many requests",
+    "before submission: stale_probability",
 )
 
 _RETRYABLE_MIRROR_ENTRY_REASONS = {
     "book_unavailable",
     "order_unfilled_timeout",
+    # The tick at hand was too old (2 s limit); the next one, a second later, may not be.
+    "stale_probability",
+    "stale_probability_spot",
+    "frozen_book",
 }
 
 MIRROR_SIGNAL_AUDIT_HEADER = [
@@ -1019,19 +1024,12 @@ class SingleTrader:
         if self.state.current_market != market_data:
             self.state.set_market(market_data)
             self.state.save()
-        self._register_market_tokens(market_data)
 
     def _mark_pending_settlement(self, position: Position, reason: str) -> None:
         self._get_settlement_service().mark_pending(position, reason)
 
     def _has_pending_settlement(self) -> bool:
         return self._get_settlement_service().has_pending()
-
-    def _resolve_position_settlement_file(self, position: Position) -> tuple[Optional[float], str]:
-        return self._get_settlement_service().resolve_settlement_file(position)
-
-    def _resolve_position_final_spot(self, position: Position) -> tuple[Optional[float], str]:
-        return self._get_settlement_service().resolve_final_spot(position)
 
     def _confirm_live_orders_inactive_for_resolution(self, position: Position) -> bool:
         return self._get_settlement_service().confirm_live_orders_inactive_for_resolution(position)
@@ -1177,16 +1175,8 @@ class SingleTrader:
             elif order_status.get("status", "").lower() in ("cancelled", "expired"):
                 # Order was cancelled/expired
                 self._place_backup_tp_order(position, reason=f"status={order_status.get('status')}")
-            elif order_status.get("status", "").lower() == "matched":
-                # Order filled - handle immediately instead of deferring
-                size_matched = order_status.get("size_matched", 0)
-                if size_matched >= position.shares * 0.99:
-                    exit_price = order_status.get("price", position.tp_price)
-                    timestamp_now = datetime.now().strftime("%H:%M:%S")
-                    _emit(f"\n[{timestamp_now}] TP VERIFY: Detected filled TP order for "
-                          f"{position.direction.value} position")
-                    self.close_position_tp(position, exit_price)
-            # Status is 'live' or 'open' - TP order is active, nothing to do
+            # 'live' or 'open': active, nothing to do. 'matched': check_tp_fills closes it
+            # on the next tick, after checking that the shares really left the wallet.
 
     def _adopt_existing_tp_order(self, position: Position) -> bool:
         """Try to adopt an existing SELL order on the book for this token.
@@ -1600,6 +1590,7 @@ class SingleTrader:
                     )
                     _emit(f"\n[{timestamp}] RECONCILE: Pending SL order filled for "
                           f"{position.direction.value} position at ${fill_price:.4f}")
+                    position.last_exit_order_id = position.pending_sl_order_id
                     position.pending_sl_order_id = None
                     try:
                         self._record_exit(
@@ -1795,17 +1786,6 @@ class SingleTrader:
             _emit(f"  [WARN] Failed to get trade history: {e}")
             return None
 
-    def _register_market_tokens(self, market: dict) -> None:
-        """Register market token IDs for historical orphan detection."""
-        clob_ids = market.get("clob_token_ids", {})
-        changed = False
-        for tid in clob_ids.values():
-            if tid and tid not in self.state.known_token_ids:
-                self.state.known_token_ids.add(tid)
-                changed = True
-        if changed:
-            self.state.save()
-
     def _adopt_orphan_position(
         self,
         token_id: str,
@@ -1904,8 +1884,10 @@ class SingleTrader:
             0,
             int(getattr(self.config, "orphan_historical_token_scan_limit", 20) or 0),
         )
+        # Shares of a lost trade stay in the wallet, worthless and unsellable.
+        lost = {t.token_id for t in self.state.closed_positions if t.result == TradeResult.LOSS_EXPIRY}
         historical_tokens = sorted(
-            self.state.known_token_ids - token_ids_to_check - tracked_token_ids
+            self.state.known_token_ids - token_ids_to_check - tracked_token_ids - lost
         )
         if historical_tokens and historical_limit > 0:
             start = int(getattr(self.state, "orphan_scan_cursor", 0) or 0) % len(historical_tokens)
@@ -2158,7 +2140,7 @@ class SingleTrader:
         except Exception as exc:
             _emit(f"[WARN] history_reconciler raised: {exc}")
 
-    def _cancel_and_recheck_pending_entry(self, pending: dict, *, cancellation_confirmed: bool = False) -> Optional[tuple[dict, float]]:
+    def _cancel_and_recheck_pending_entry(self, pending: dict) -> Optional[tuple[dict, float]]:
         """Confirm cancellation and then observe balances/fills, never in reverse."""
         order_id = pending.get("order_id")
         if not order_id:
@@ -2167,9 +2149,7 @@ class SingleTrader:
         baseline = self._safe_pending_float(pending, "pre_balance")
         try:
             cancel_detailed = getattr(self.executor, "cancel_order_detailed", None)
-            if cancellation_confirmed:
-                pass
-            elif callable(cancel_detailed):
+            if callable(cancel_detailed):
                 cancelled = cancel_detailed(order_id)
                 if not (cancelled.success or cancelled.terminal_absent):
                     return None
@@ -2254,8 +2234,12 @@ class SingleTrader:
         # Stuck pending entry: order hasn't matched, no shares on chain, and
         # status is either missing or 'live'/'delayed'. For 15m markets this
         # must not ghost across a market transition — force-cancel once the
-        # pending entry exceeds pending_entry_max_age_seconds.
+        # pending entry exceeds pending_entry_max_age_seconds. A buy known to
+        # be resting gets only its normal fill window: left longer, it fills
+        # when the price has moved against it.
         max_age = getattr(self.config, "pending_entry_max_age_seconds", 0)
+        if max_age and status_name in {"live", "open", "active", "delayed"}:
+            max_age = min(max_age, self.config.entry_cancel_timeout_s)
         if max_age and status_name not in ("matched",) and (actual_shares is None or actual_shares <= 0.01):
             created_at_raw = pending.get("created_at")
             # Legacy pending entries (pre-atomicity refactor) may lack
@@ -2274,19 +2258,12 @@ class SingleTrader:
                 timestamp = datetime.now().strftime("%H:%M:%S")
                 _emit(f"\n[{timestamp}] STALE pending entry {order_id} "
                       f"(age={age:.0f}s > {max_age}s, status={status_name or 'unknown'}), force-cancelling")
-                cancelled = False
-                cancel_error = ""
-                if order_id:
-                    try:
-                        cancelled = self.executor.cancel_order(order_id)
-                    except Exception as exc:
-                        _emit(f"  [WARN] Cancel raised: {exc}")
-                        cancel_error = str(exc)[:160]
-                        cancelled = False
                 pending["last_cancel_attempt_at"] = datetime.now(timezone.utc).isoformat()
                 pending["cancel_attempts"] = int(pending.get("cancel_attempts", 0) or 0) + 1
                 pending["last_seen_order_status"] = status_name or ""
-                rechecked = self._cancel_and_recheck_pending_entry(pending, cancellation_confirmed=True) if cancelled else None
+                # An order the venue never received counts as cancelled here
+                # (terminal_absent) once balance and trades show no fill.
+                rechecked = self._cancel_and_recheck_pending_entry(pending)
                 if rechecked is not None and rechecked[1] > 0.01:
                     self._adopt_pending_entry(pending, rechecked[0], rechecked[1])
                     return
@@ -2297,7 +2274,6 @@ class SingleTrader:
                             "order_id": order_id or "",
                             "token_id": token_id,
                             "age_seconds": f"{age:.0f}",
-                            "cancel_succeeded": str(cancelled),
                             "status_seen": status_name or "",
                         },
                     )
@@ -2309,10 +2285,8 @@ class SingleTrader:
                             "order_id": order_id or "",
                             "token_id": token_id,
                             "age_seconds": f"{age:.0f}",
-                            "cancel_succeeded": str(cancelled),
                             "status_seen": status_name or "",
                             "actual_shares": "" if actual_shares is None else f"{actual_shares:.4f}",
-                            "error": cancel_error,
                         },
                     )
                     self.state.pending_entry = pending
@@ -2452,19 +2426,13 @@ class SingleTrader:
             floor = self.config.edge_floor_down
             order_book = tick.down_order_book
 
-        if order_book and order_book.best_ask > 0:
-            executable_price = order_book.best_ask
-        else:
-            executable_price = poly_prob
-
-        required_prob = (
-            required_model_prob(executable_price, alpha, floor)
-            if executable_price > 0
-            else 0.0
-        )
+        # No offer means no price. The mid-price once stood in here and made a recorded
+        # 98% win rate out of trades nobody could place (2026-12-23).
+        executable_price = order_book.best_ask if order_book and order_book.best_ask > 0 else None
+        required_prob = required_model_prob(executable_price, alpha, floor) if executable_price else 0.0
         has_edge_now = (
             tick.barrier_confirmed
-            and executable_price > 0
+            and executable_price is not None
             and executable_price <= self.config.max_entry_price
             and has_edge(model_prob, executable_price, alpha, floor)
         )
@@ -2474,6 +2442,7 @@ class SingleTrader:
             "executable_price": executable_price,
             "required_prob": required_prob,
             "has_edge": has_edge_now,
+            "ask_size": order_book.asks[0][1] if executable_price and order_book.asks else None,
         }
 
     @staticmethod
@@ -2566,6 +2535,9 @@ class SingleTrader:
             post_eval_token_id=entry_attempt.token_id if entry_attempt else "",
             post_eval_rechecked_price=entry_attempt.rechecked_price if entry_attempt else None,
             post_eval_order_metadata=order_metadata,
+            up_ask_size=up["ask_size"],
+            down_ask_size=down["ask_size"],
+            book_age_s=book_age_seconds(tick),
         )
 
     # ---------------------------------------------------------------
@@ -2635,7 +2607,6 @@ class SingleTrader:
                 if direction_str not in ("UP", "DOWN"):
                     saw_invalid_direction = True
                     continue
-                order_book = tick.up_order_book if direction_str == "UP" else tick.down_order_book
                 token_id = tick.up_token_id if direction_str == "UP" else tick.down_token_id
                 edge_ratio = self._signal_value(sig, "edge_ratio", 0)
                 model_prob = self._signal_value(sig, "model_prob", 0)
@@ -2700,16 +2671,6 @@ class SingleTrader:
     # Settlement (replaces _settle_positions_for_market)
     # ---------------------------------------------------------------
 
-    def _settle_position_at_final(
-        self,
-        position: Position,
-        final_price: float,
-        final_source: str = "",
-    ) -> None:
-        self._get_settlement_service().settle_position_at_final(
-            position, final_price, final_source
-        )
-
     def _attempt_live_position_settlement(
         self,
         position: Position,
@@ -2764,6 +2725,7 @@ class SingleTrader:
                 f"\n[{timestamp}] CLOSING: Pending SL order already filled for "
                 f"{position.direction.value} position at ${fill_price:.4f}"
             )
+            position.last_exit_order_id = position.pending_sl_order_id
             position.pending_sl_order_id = None
             try:
                 self._record_exit(
@@ -3085,7 +3047,6 @@ class SingleTrader:
             signal.trigger_ask
             or signal.dry_entry_price
             or (book.best_ask if book and book.best_ask else None)
-            or (tick.poly_prob_up if is_up else tick.poly_prob_down)
         )
         model_prob = tick.prob_above if is_up else tick.prob_below
         edge = model_prob / executable_price if executable_price and executable_price > 0 else 0.0
@@ -3843,7 +3804,10 @@ class SingleTrader:
 
         timestamp = datetime.now().strftime("%H:%M:%S")
         if position.tp_order_id:
-            if not self.executor.cancel_order(position.tp_order_id):
+            released = self._release_tp_for_exit(position)
+            if released == "filled":
+                return "market_exited"
+            if released == "failed":
                 self.state.log_risk_event(
                     kind="tp_signal_market_exit_cancel_failed",
                     details={
@@ -3854,8 +3818,6 @@ class SingleTrader:
                 )
                 _emit(f"[{timestamp}] TP-SIGNAL EXIT: TP cancel failed; market sell skipped")
                 return "tp_cancel_failed"
-            _emit(f"[{timestamp}] TP-SIGNAL EXIT: Cancelled TP order {position.tp_order_id}")
-            position.tp_order_id = None
             self.state.save()
 
         try:
@@ -4462,9 +4424,6 @@ class SingleTrader:
         self.log(f"Executing {mode} buy for ${order_size:.2f}")
 
         buy_limit = getattr(self.executor, "buy_limit", None)
-        first_attempt_price = max(
-            0.01, min(expected_price or self.config.max_entry_price, self.config.max_entry_price)
-        )
         if callable(buy_limit):
             # Limit GTC at max_entry_price delegates the price cap to Polymarket:
             # if the full size can't be filled at ≤ cap, nothing fills. Avoids
@@ -4477,7 +4436,6 @@ class SingleTrader:
             # the full configured notional, not shares × actual_ask.
             executable_price = opportunity.get("polymarket_prob") or cap_price
             fill_price = max(0.01, min(executable_price, cap_price))
-            first_attempt_price = fill_price
             # limit_price atomically caps notional. FOK rejects if the book
             # has moved beyond slip_budget between recheck and venue receipt
             # — this is the ONLY atomic cap, since the preflight slippage
@@ -4497,13 +4455,10 @@ class SingleTrader:
                 getattr(self.config, "entry_cancel_timeout_s", 2.0) or 2.0
             )
 
-            def place_entry_order(fill_price_override: Optional[float] = None):
-                order_fill_price = fill_price
-                if fill_price_override is not None:
-                    order_fill_price = max(0.01, min(fill_price_override, cap_price))
-                limit_price_raw = order_fill_price * (1.0 + slip_budget)
+            def place_entry_order():
+                limit_price_raw = fill_price * (1.0 + slip_budget)
                 limit_price = min(cap_price, math.ceil(limit_price_raw * 100) / 100)
-                target_shares = math.ceil((order_size / order_fill_price) * 100) / 100
+                target_shares = math.ceil((order_size / fill_price) * 100) / 100
                 if limit_price > 0:
                     affordable_shares = math.floor(
                         (capital_before_entry / limit_price) * 100
@@ -4525,7 +4480,7 @@ class SingleTrader:
                     wait_for_fill_seconds=entry_cancel_timeout,
                 )
         else:
-            def place_entry_order(fill_price_override: Optional[float] = None):
+            def place_entry_order():
                 return self.executor.buy_market(token_id, order_size)
 
         def validate_before_submit(metadata: dict) -> None:
@@ -4589,12 +4544,12 @@ class SingleTrader:
 
         raw_place_entry_order = place_entry_order
 
-        def place_entry_order(fill_price_override: Optional[float] = None):
+        def place_entry_order():
             set_handler = getattr(self.executor, "set_entry_intent_handler", None)
             if callable(set_handler):
                 set_handler(persist_before_submit)
             try:
-                response = raw_place_entry_order(fill_price_override)
+                response = raw_place_entry_order()
             finally:
                 if callable(set_handler):
                     set_handler(None)
@@ -4624,111 +4579,6 @@ class SingleTrader:
                 )
 
         result = place_entry_order()
-        if apply_live_gates and not result.success:
-            max_retries = max(0, int(getattr(self.config, "live_entry_order_retries", 0) or 0))
-            retry_window = max(
-                0.0, float(getattr(self.config, "live_entry_retry_window_seconds", 0.0) or 0.0)
-            )
-            retry_delay = max(
-                0.0, float(getattr(self.config, "live_entry_retry_delay_seconds", 0.0) or 0.0)
-            )
-            price_guard = max(
-                0.0, float(getattr(self.config, "live_entry_retry_price_guard", 0.0) or 0.0)
-            )
-            retry_started = time.monotonic()
-
-            def retry_still_safe() -> bool:
-                if self._entry_permit_revoked():
-                    # The pre-POST check would refuse anyway; stop before the
-                    # retry sleeps, re-fetches books and signs another order.
-                    self.log("Live entry retry stopped: entry permission revoked (lease lost or shutting down)")
-                    return False
-                phase = getattr(result, "submission_state", "") or (getattr(result, "metadata", {}) or {}).get("submission_state", "")
-                if phase not in {"not_submitted", "rejected"}:
-                    self.log("Live retry blocked: non-acceptance has not been established")
-                    return False
-                if clob_health.is_hard_taker_outage(getattr(result, "error_message", "")):
-                    self.log(
-                        "Live entry retry stopped: CLOB refusing taker orders "
-                        "(post-only/425/503) — retrying within the window is futile"
-                    )
-                    return False
-                if result.order_id or result.ambiguous:
-                    self.log(
-                        "Live entry retry skipped: failed order returned an order id "
-                        "or ambiguous status; tracking pending state instead"
-                    )
-                    return False
-                current_market = self.state.current_market or {}
-                current_market_id = current_market.get("market_id")
-                if current_market_id and market_id and current_market_id != market_id:
-                    self.log("Live entry retry stopped: market changed")
-                    return False
-                if tick and getattr(tick, "time_remaining_seconds", None) is not None:
-                    elapsed = time.monotonic() - retry_started
-                    remaining = float(tick.time_remaining_seconds) - elapsed
-                    if remaining <= self.config.no_trade_last_seconds:
-                        self.log("Live entry retry stopped: market is inside last no-trade window")
-                        return False
-                return True
-
-            def retry_entry_price() -> Optional[float]:
-                if not callable(buy_limit) or not hasattr(self, "order_book_client"):
-                    return first_attempt_price
-                current_price = self._simulate_live_entry_recheck(
-                    token_id, order_size, opportunity,
-                )
-                if current_price is None:
-                    self.log("Live entry retry stopped: retry recheck could not fill order")
-                    return None
-                price_move = abs(current_price - first_attempt_price)
-                if price_guard > 0 and price_move > price_guard + 1e-9:
-                    self.log(
-                        "Live entry retry stopped: entry price moved "
-                        f"{price_move:.4f} from first attempt "
-                        f"({first_attempt_price:.4f} -> {current_price:.4f}), "
-                        f"guard={price_guard:.4f}"
-                    )
-                    self.state.log_risk_event(
-                        kind="entry_retry_rejected_price_move",
-                        details={
-                            "direction": direction,
-                            "token_id": token_id,
-                            "market_id": market_id,
-                            "first_attempt_price": f"{first_attempt_price:.4f}",
-                            "retry_price": f"{current_price:.4f}",
-                            "price_move": f"{price_move:.4f}",
-                            "price_guard": f"{price_guard:.4f}",
-                        },
-                    )
-                    return None
-                return current_price
-
-            for retry_index in range(1, max_retries + 1):
-                if not retry_still_safe():
-                    break
-                elapsed = time.monotonic() - retry_started
-                remaining_window = retry_window - elapsed
-                if remaining_window <= 0:
-                    self.log("Live entry retry stopped: retry window expired")
-                    break
-                sleep_for = min(retry_delay, remaining_window)
-                if sleep_for > 0:
-                    time.sleep(sleep_for)
-                if not retry_still_safe():
-                    break
-                self.log(
-                    f"Retrying LIVE buy after failure ({retry_index}/{max_retries}): "
-                    f"{result.error_message}"
-                )
-                retry_price = retry_entry_price()
-                if retry_price is None:
-                    break
-                result = place_entry_order(retry_price)
-                if result.success:
-                    self.log(f"LIVE buy retry succeeded ({retry_index}/{max_retries})")
-                    break
-
         # Update the shared CLOB taker-health flag from the (final) order result:
         # clear it on a successful fill, raise it on a taker-blocking failure so
         # the dry-run grid skips the same windows and stays matched with live.
@@ -4797,7 +4647,7 @@ class SingleTrader:
                 failure_reason = "order_unfilled_timeout"
             elif result.ambiguous and "cancel" in error_text:
                 failure_reason = "cancel_ambiguous"
-            elif result.order_id and result.ambiguous:
+            elif result.ambiguous:
                 failure_reason = "order_ambiguous"
             else:
                 failure_reason = "order_failed"
@@ -5997,136 +5847,6 @@ class SingleTrader:
                   f"({shares:.4f} -> {balance_after:.4f}); order is "
                   f"resting, will be picked up by reconciliation")
 
-    def _execute_limit_exit(self, position: Position) -> tuple[bool, float]:
-        """Execute a limit-order exit for a position.
-
-        Cancels TP, places limit sell above mid, polls for fill,
-        refreshes price downward if mid drops.
-
-        Returns:
-            (success, fill_price) — (False, 0.0) on timeout.
-        """
-
-        timestamp = datetime.now().strftime("%H:%M:%S")
-
-        # 1. Cancel TP order if exists
-        if position.tp_order_id:
-            if not self.executor.cancel_order(position.tp_order_id):
-                _emit(
-                    f"[{timestamp}] LIMIT EXIT: Failed to cancel TP order "
-                    f"{position.tp_order_id}; aborting to avoid duplicate sells"
-                )
-                return (False, 0.0)
-            _emit(f"[{timestamp}] LIMIT EXIT: Cancelled TP order {position.tp_order_id}")
-
-        # 2. Check position still exists (TP may have filled during cancel)
-        try:
-            actual_shares = self.executor.get_position(position.token_id, strict=True)
-        except RuntimeError as exc:
-            _emit(f"[{timestamp}] LIMIT EXIT: Balance read failed; aborting: {exc}")
-            return (False, 0.0)
-        if actual_shares <= 0:
-            _emit(f"[{timestamp}] LIMIT EXIT: No shares remaining — TP likely filled")
-            return (False, 0.0)
-
-        sell_shares = math.floor(actual_shares * 100) / 100
-
-        # 3. Get mid price
-        mid = self.executor.get_mid_price(position.token_id)
-        if mid is None:
-            _emit(f"[{timestamp}] LIMIT EXIT: No market data — aborting")
-            return (False, 0.0)
-
-        sell_price = round(mid + 0.01, 2)
-        sell_price = min(sell_price, 0.99)
-
-        # 4. Place limit sell
-        result = self.executor.sell_limit(position.token_id, sell_price, sell_shares)
-        if not result.success:
-            _emit(f"[{timestamp}] LIMIT EXIT: Failed to place sell: {result.error_message}")
-            return (False, 0.0)
-
-        order_id = result.order_id
-        _emit(f"[{timestamp}] LIMIT EXIT: Placed sell {sell_shares:.2f} @ ${sell_price:.4f} "
-              f"(mid=${mid:.4f})")
-
-        # 5. Poll loop
-        timeout = self.config.exit_order_timeout_seconds
-        refresh_interval = self.config.exit_order_refresh_seconds
-        poll_interval = 1.5
-        start = time.time()
-        last_refresh = start
-
-        while time.time() - start < timeout:
-            time.sleep(poll_interval)
-
-            # Check order status
-            status = self.executor.get_order_status(order_id)
-            if status:
-                order_status = status.get("status", "").lower()
-                if order_status == "matched":
-                    fill_price = status.get("price", sell_price)
-                    size_matched = status.get("size_matched", 0)
-                    original_size = status.get("original_size", sell_shares)
-
-                    # Check for partial fill
-                    if size_matched > 0 and size_matched < original_size * 0.95:
-                        _emit(f"[{timestamp}] LIMIT EXIT: Partial fill "
-                              f"{size_matched:.2f}/{original_size:.2f}")
-                        continue  # Keep polling for full fill
-
-                    _emit(f"[{timestamp}] LIMIT EXIT: Filled {size_matched:.2f}/"
-                          f"{original_size:.2f} shares at ${fill_price:.4f}")
-                    return (True, fill_price)
-                elif order_status in ("cancelled", "expired"):
-                    # Re-check shares — maybe filled externally
-                    try:
-                        remaining = self.executor.get_position(position.token_id, strict=True)
-                    except RuntimeError as exc:
-                        _emit(f"[{timestamp}] LIMIT EXIT: Balance read failed after order terminal: {exc}")
-                        return (False, 0.0)
-                    if remaining <= 0:
-                        _emit(f"[{timestamp}] LIMIT EXIT: Order gone, position empty — filled externally")
-                        return (True, sell_price)
-                    # Re-place
-                    new_mid = self.executor.get_mid_price(position.token_id)
-                    if new_mid is not None:
-                        sell_price = round(new_mid + 0.01, 2)
-                        sell_price = min(sell_price, 0.99)
-                    sell_shares = math.floor(remaining * 100) / 100
-                    result = self.executor.sell_limit(position.token_id, sell_price, sell_shares)
-                    if result.success:
-                        order_id = result.order_id
-                        _emit(f"[{timestamp}] LIMIT EXIT: Re-placed sell @ ${sell_price:.4f}")
-                    else:
-                        _emit(f"[{timestamp}] LIMIT EXIT: Re-place failed: {result.error_message}")
-                        break
-
-            # Refresh price if mid dropped
-            now = time.time()
-            if now - last_refresh >= refresh_interval:
-                last_refresh = now
-                new_mid = self.executor.get_mid_price(position.token_id)
-                if new_mid is not None and new_mid < sell_price - 0.005:
-                    # Mid dropped — cancel and re-place at lower price
-                    if not self.executor.cancel_order(order_id):
-                        _emit(f"[{timestamp}] LIMIT EXIT: Failed to cancel sell {order_id}; aborting refresh")
-                        return (False, 0.0)
-                    sell_price = round(new_mid + 0.01, 2)
-                    sell_price = min(sell_price, 0.99)
-                    result = self.executor.sell_limit(position.token_id, sell_price, sell_shares)
-                    if result.success:
-                        order_id = result.order_id
-                        _emit(f"[{timestamp}] LIMIT EXIT: Refreshed sell @ ${sell_price:.4f} "
-                              f"(mid=${new_mid:.4f})")
-
-        # 6. Timeout — cancel outstanding order
-        if not self.executor.cancel_order(order_id):
-            _emit(f"[{timestamp}] LIMIT EXIT: Timed out and cancel was not confirmed for {order_id}")
-            return (False, 0.0)
-        _emit(f"[{timestamp}] LIMIT EXIT: Timed out after {timeout}s, cancelled order")
-        return (False, 0.0)
-
     def close_position_trailing_stop(self, position: Position, current_bid: float, trail_level: float) -> None:
         """Close position via trailing stop (paper: fill at trail limit price)."""
         exit_price = current_bid
@@ -6181,6 +5901,29 @@ class SingleTrader:
         _emit(f"  Exit:     ${exit_price:.4f}")
         _emit(f"  P&L:      ${trade.pnl:+.2f} ({trade.pnl_pct:+.1f}%)")
 
+    def _release_tp_for_exit(self, position: Position) -> str:
+        """Free the shares held by the resting take-profit before a market sell.
+
+        "released": the order is gone and the shares are ours to sell. "filled": it had
+        already sold, and the position is closed at its price. "failed": still unknown.
+        An order the venue no longer knows is gone, not a failure: treating it as one
+        used to block every stop-loss attempt until the signal expired.
+        """
+        order_id = position.tp_order_id
+        cancel = self.executor.cancel_order_detailed(order_id)
+        if not cancel.success:
+            if not cancel.terminal_absent:
+                return "failed"
+            status = self.executor.get_order_status(order_id) or {}
+            if str(status.get("status") or "").lower() in {"matched", "filled"}:
+                price = float(status.get("price") or position.tp_price)
+                size = float(status.get("size_matched") or 0.0)
+                self.close_position_tp(position, price, proceeds_override=size * price or None)
+                return "filled"
+        _emit(f"  Cancelled TP order {order_id}")
+        position.tp_order_id = None
+        return "released"
+
     def _execute_stop_loss_live(self, position: Position, current_bid: float) -> None:
         """Execute stop-loss exit in live mode (cancel orders + market sell)."""
         timestamp = datetime.now().strftime("%H:%M:%S")
@@ -6191,12 +5934,13 @@ class SingleTrader:
 
         # 1. Cancel TP order (shares locked by limit order prevent market sell)
         if position.tp_order_id:
-            if not self.executor.cancel_order(position.tp_order_id):
+            released = self._release_tp_for_exit(position)
+            if released == "filled":
+                return
+            if released == "failed":
                 _emit(f"  [ERROR] Failed to cancel TP order {position.tp_order_id}, "
                       f"skipping SL — will retry next cycle")
                 return
-            _emit(f"  Cancelled TP order {position.tp_order_id}")
-            position.tp_order_id = None
 
         # 2. Cancel trail order
         if position.trail_order_id:
@@ -6415,10 +6159,7 @@ class SingleTrader:
             _emit(
                 "Entry orders: GTC wait/cancel "
                 f"{self.config.entry_cancel_timeout_s:.1f}s, "
-                f"price cap ${self.config.max_entry_price:.2f}, "
-                f"retry {self.config.live_entry_order_retries}x/"
-                f"{self.config.live_entry_retry_window_seconds:.0f}s "
-                f"(guard {self.config.live_entry_retry_price_guard:.2f})"
+                f"price cap ${self.config.max_entry_price:.2f}"
             )
         else:
             _emit(f"Max slippage: {self.config.max_slippage_pct * 100:.1f}% (paper trading only)")

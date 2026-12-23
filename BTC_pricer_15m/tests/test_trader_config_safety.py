@@ -27,7 +27,6 @@ def test_trader_config_rejects_unknown_non_comment_keys(tmp_path: Path) -> None:
         ("max_entry_price", 1.2),
         ("max_slippage_estimate_pct", -0.01),
         ("entry_cancel_timeout_s", 0),
-        ("live_entry_order_retries", -1),
         ("max_concurrent_positions", 0),
         ("signature_type", 9),
         ("ipc_backend", "pipe"),

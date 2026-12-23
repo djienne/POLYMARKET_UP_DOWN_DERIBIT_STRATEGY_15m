@@ -20,7 +20,7 @@ pass. Live entry uses a bounded limit with a short wait and residual cancellatio
 an uncertain order remains under reconciliation.
 
 The price chart shows UP/DOWN quotes and model estimates. The market card shows
-BTC spot, the contract barrier and time left. The configured first 300 seconds and
+BTC spot, the contract barrier and time left. The configured first 120 seconds and
 final 180 seconds block new entries; they do not prohibit management of existing
 positions or pending settlement.
 

@@ -148,77 +148,12 @@ class MarketOrchestrator:
         self._persist(payload)
         return payload
 
-    def mark_chain_broken(self, market_id: str) -> None:
-        payload = self.read_market(market_id)
-        if payload is None:
-            return
-        payload["strike_source"] = "chain_broken"
-        payload["chain_status"] = "chain_broken"
-        self._persist(payload)
-
-    def mark_abandoned(self, market_id: str, *, reason: str) -> None:
-        payload = self.read_market(market_id) or {"market_id": market_id, "slug": market_id}
-        payload["settlement_status"] = "abandoned"
-        payload["settlement_error"] = reason
-        payload["settlement_abandoned_at_iso"] = _utc_now_iso()
-        payload.setdefault("settlement_price", None)
-        payload.setdefault("settlement_offset_s", None)
-        payload.setdefault("settlement_source", None)
-        payload.setdefault("settlement_captured_at_iso", None)
-        self._persist(payload)
-
-    def finalize(
-        self,
-        *,
-        market_id: str,
-        window_start: datetime,
-        window_end: datetime,
-        strike: float,
-        strike_offset_s: Optional[float],
-        settlement_price: float,
-        settlement_offset_s: float,
-        settlement_source: str,
-    ) -> dict:
-        existing = self.read_market(market_id) or {}
-        strike_source = existing.get("strike_source") or "chainlink"
-        payload = {
-            "market_id": market_id,
-            "slug": existing.get("slug") or market_id,
-            "window_start_iso": window_start.isoformat(),
-            "window_end_iso": window_end.isoformat(),
-            "strike": float(strike),
-            "strike_offset_s": float(strike_offset_s) if strike_offset_s is not None else None,
-            "strike_source": strike_source,
-            "strike_captured_at_iso": existing.get("strike_captured_at_iso"),
-            "settlement_status": "finalized",
-            "settlement_price": float(settlement_price),
-            "settlement_offset_s": float(settlement_offset_s),
-            "settlement_source": settlement_source,
-            "settlement_captured_at_iso": _utc_now_iso(),
-        }
-        if strike_source == "chain_broken":
-            payload["chain_status"] = "chain_broken"
-        self._persist(payload)
-        return payload
-
-    def find_market_at(self, *, key: str, iso: str) -> Optional[dict]:
-        if self.sqlite_store is not None:
-            row = self.sqlite_store.find_market_by_time(key=key, iso=iso)
-            if row is not None:
-                return row
-        for market in self.iter_markets():
-            if market.get(key) == iso:
-                return market
-        return None
-
     def restore_state(self) -> tuple[
         dict[str, tuple[float, str, Optional[float]]],
         dict[str, PendingSettlement],
-        set[str],
     ]:
         barriers: dict[str, tuple[float, str, Optional[float]]] = {}
         pending: dict[str, PendingSettlement] = {}
-        chain_broken: set[str] = set()
         for payload in self.iter_markets():
             try:
                 market_id = str(payload["market_id"])
@@ -231,8 +166,6 @@ class MarketOrchestrator:
                 continue
             strike_source = str(payload.get("strike_source") or "chainlink")
             barriers[market_id] = (strike, strike_source, strike_offset_f)
-            if strike_source == "chain_broken":
-                chain_broken.add(market_id)
             settlement_price = payload.get("settlement_price")
             settlement_status = str(payload.get("settlement_status") or "pending")
             if settlement_price is None and not payload.get("settlement_payouts") and settlement_status == "pending":
@@ -244,7 +177,7 @@ class MarketOrchestrator:
                     strike_offset_s=strike_offset_f,
                     strike_source=strike_source,
                 )
-        return barriers, pending, chain_broken
+        return barriers, pending
 
     def _persist(self, payload: dict) -> None:
         path = self.settlement_path(str(payload["market_id"]))

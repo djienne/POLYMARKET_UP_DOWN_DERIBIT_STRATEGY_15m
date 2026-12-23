@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import gzip
 import sqlite3
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -53,6 +55,23 @@ def test_state_manager_can_round_trip_state_through_sqlite(tmp_path: Path) -> No
     assert restored.open_positions[0].id == pos.id
     assert restored.current_market["market_id"] == pos.market_id
     assert not cfg.live_state_file.exists()
+
+
+def test_unchanged_state_is_not_rewritten_every_tick(tmp_path: Path, monkeypatch) -> None:
+    state = StateManager(TraderConfig(paper_mode=True, state_file=tmp_path / "state.json", trades_file=tmp_path / "t.csv"))
+    written = []
+    monkeypatch.setattr(state, "_write_snapshot", written.append)
+    clock = [1000.0]
+    monkeypatch.setattr("scripts.trader.state.time.monotonic", lambda: clock[0])
+    state.save()
+    state.save()
+    assert len(written) == 1
+    state.current_capital -= 1
+    state.save()
+    assert len(written) == 2
+    clock[0] += 60
+    state.save()
+    assert len(written) == 3
 
 
 def test_trade_and_equity_are_normalized_in_sqlite(tmp_path: Path) -> None:
@@ -124,15 +143,16 @@ def test_live_current_run_logs_are_rotated_not_deleted(tmp_path: Path) -> None:
         "timestamp,mode,kind,details\nold,live,test,x\n",
         encoding="utf-8",
     )
-    cfg.live_tick_eval_file.write_text("old tick\n", encoding="utf-8")
+    cfg.live_tick_eval_file.write_text("header\nold tick\n", encoding="utf-8")
 
     StateManager(cfg)
+    for worker in threading.enumerate():
+        if worker.name == "log-compress":
+            worker.join(10)
 
-    rotated_risk = list(tmp_path.glob("risk.current.*.csv"))
-    rotated_ticks = list(tmp_path.glob("ticks.current.*.csv"))
-    assert rotated_risk
-    assert rotated_ticks
-    assert "old,live,test,x" in rotated_risk[0].read_text(encoding="utf-8")
+    rotated, = tmp_path.glob("ticks.current.2*")  # one compressed copy, no plain leftover
+    assert gzip.open(rotated, "rt", encoding="utf-8").read() == "header\nold tick\n"
+    assert not list(tmp_path.glob("risk.current.2*"))  # its rows are in the cumulative file
     assert cfg.risk_events_current_file.read_text(encoding="utf-8").startswith("timestamp,mode")
     assert cfg.live_tick_eval_file.read_text(encoding="utf-8").startswith("timestamp,market_id")
     assert first.mode == "live"

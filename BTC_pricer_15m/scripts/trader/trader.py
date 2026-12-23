@@ -1293,7 +1293,10 @@ class PaperInstance:
             # at the same tp_price credits a full fill against the same
             # observed bid depth.
             current_sold = _limit_sell_quantity(current_book, pos.tp_price, pos.shares)
-            delayed_sold = _limit_sell_quantity(delayed_book, pos.tp_price, pos.shares)
+            # The delayed book is shifted down for market orders; a resting sell pays no
+            # slippage. Undo the shift, or no target above 0.97 could ever fill.
+            delayed_limit = max(0.0, pos.tp_price - cfg.paper_delayed_book_slippage)
+            delayed_sold = _limit_sell_quantity(delayed_book, delayed_limit, pos.shares)
             if min(current_sold, delayed_sold) < pos.shares - 1e-8:
                 # Independent parameter experiments each need their own fully
                 # executable quantity. Capacity mode additionally shares it.
@@ -1301,7 +1304,7 @@ class PaperInstance:
             if consume_liquidity:
                 _limit_sell_quantity(current_book, pos.tp_price, pos.shares, consume=True)
                 if delayed_book is not current_book:
-                    _limit_sell_quantity(delayed_book, pos.tp_price, pos.shares, consume=True)
+                    _limit_sell_quantity(delayed_book, delayed_limit, pos.shares, consume=True)
             return self._close_position(tick, pos.tp_price, TradeResult.TP_FILLED)
 
         sl_allowed = tick.time_remaining_seconds > cfg.no_trade_last_seconds

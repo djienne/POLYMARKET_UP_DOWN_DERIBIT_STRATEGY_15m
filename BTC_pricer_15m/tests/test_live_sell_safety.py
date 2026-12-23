@@ -1239,7 +1239,6 @@ def test_live_buy_limit_sizes_target_shares_from_executable_price():
         order_size_pct=0.06,
         min_order_size_usd=5.75,
         min_position_shares=5.75,
-        live_entry_order_retries=0,
     )
     trader.executor = _make_entry_executor(captured)
     state = _DummyState()
@@ -1292,7 +1291,6 @@ def test_live_buy_limit_rounds_target_shares_up_when_affordable():
         order_size_pct=0.0575,
         min_order_size_usd=5.75,
         min_position_shares=5.75,
-        live_entry_order_retries=0,
     )
     trader.executor = _make_entry_executor(captured)
     state = _DummyState()
@@ -1326,7 +1324,6 @@ def test_live_buy_limit_respects_affordable_share_cap():
         order_size_pct=0.10,
         min_order_size_usd=5.75,
         min_position_shares=5.75,
-        live_entry_order_retries=0,
     )
     trader.executor = _make_entry_executor(captured)
     state = _DummyState()
@@ -1347,117 +1344,6 @@ def test_live_buy_limit_respects_affordable_share_cap():
     assert captured[0]["shares"] == 6.05
 
 
-def test_live_entry_retries_failed_order_without_order_id():
-    captured: list = []
-    trader = SingleTrader.__new__(SingleTrader)
-    trader.config = TraderConfig(
-        paper_mode=False,
-        max_slippage_estimate_pct=0.02,
-        min_liquidity_depth_usd=0.0,
-        require_tp_confirmed_before_new_entry=False,
-        max_entry_price=0.95,
-        order_size_pct=0.06,
-        min_order_size_usd=5.75,
-        min_position_shares=5.75,
-        live_entry_order_retries=2,
-        live_entry_retry_window_seconds=60.0,
-        live_entry_retry_delay_seconds=0.0,
-    )
-    trader.executor = _make_entry_executor(captured)
-    state = _DummyState()
-    state.current_capital = 100.0
-    trader.state = state
-    trader.log = lambda message: None
-    trader._check_concurrency_gate = lambda: (True, "")
-    trader._estimate_slippage_from_book = lambda *_a, **_k: (0.0, 1000.0, 0.50)
-    trader._simulate_live_entry_recheck = lambda *_a, **_k: 0.50
-
-    trader.execute_entry({
-        "direction": "UP",
-        "polymarket_prob": 0.50,
-        "tick": make_tick(),
-        "token_id": "token-1",
-    })
-
-    assert len(captured) == 3
-
-
-def test_live_shadow_retries_failed_order_without_order_id():
-    captured: list = []
-    trader = SingleTrader.__new__(SingleTrader)
-    trader.config = TraderConfig(
-        paper_mode=True,
-        live_shadow_mode=True,
-        max_slippage_estimate_pct=0.02,
-        min_liquidity_depth_usd=0.0,
-        require_tp_confirmed_before_new_entry=False,
-        max_entry_price=0.95,
-        order_size_pct=0.06,
-        min_order_size_usd=5.75,
-        min_position_shares=5.75,
-        live_entry_order_retries=2,
-        live_entry_retry_window_seconds=60.0,
-        live_entry_retry_delay_seconds=0.0,
-    )
-    trader.executor = _make_entry_executor(captured, is_live=False)
-    state = _DummyState()
-    state.current_capital = 100.0
-    trader.state = state
-    trader.log = lambda message: None
-    trader._check_concurrency_gate = lambda: (True, "")
-    trader._estimate_slippage_from_book = lambda *_a, **_k: (0.0, 1000.0, 0.50)
-    trader._simulate_live_entry_recheck = lambda *_a, **_k: 0.50
-
-    trader.execute_entry({
-        "direction": "UP",
-        "polymarket_prob": 0.50,
-        "tick": make_tick(),
-        "token_id": "token-1",
-    })
-
-    assert len(captured) == 3
-
-
-def test_live_entry_retry_stops_when_entry_price_moves_too_far():
-    captured: list = []
-    trader = SingleTrader.__new__(SingleTrader)
-    trader.config = TraderConfig(
-        paper_mode=False,
-        max_slippage_estimate_pct=0.02,
-        min_liquidity_depth_usd=0.0,
-        require_tp_confirmed_before_new_entry=False,
-        max_entry_price=0.95,
-        order_size_pct=0.06,
-        min_order_size_usd=5.75,
-        min_position_shares=5.75,
-        live_entry_spot_recheck_enabled=False,
-        live_entry_order_retries=2,
-        live_entry_retry_window_seconds=60.0,
-        live_entry_retry_delay_seconds=0.0,
-        live_entry_retry_price_guard=0.02,
-    )
-    trader.executor = _make_entry_executor(captured)
-    state = _DummyState()
-    state.current_capital = 100.0
-    trader.state = state
-    trader.log = lambda message: None
-    trader._check_concurrency_gate = lambda: (True, "")
-    trader._estimate_slippage_from_book = lambda *_a, **_k: (0.0, 1000.0, 0.50)
-    trader.order_book_client = object()
-    recheck_prices = iter([0.50, 0.53])
-    trader._simulate_live_entry_recheck = lambda *_a, **_k: next(recheck_prices)
-
-    trader.execute_entry({
-        "direction": "UP",
-        "polymarket_prob": 0.50,
-        "tick": make_tick(),
-        "token_id": "token-1",
-    })
-
-    assert len(captured) == 1
-    assert any(kind == "entry_retry_rejected_price_move" for kind, _ in state.risk_events)
-
-
 def test_live_buy_limit_clamps_zero_or_negative_fill_price():
     """Degenerate polymarket_prob=0 falls back to limit_price; no DivisionByZero."""
     captured: list = []
@@ -1471,7 +1357,6 @@ def test_live_buy_limit_clamps_zero_or_negative_fill_price():
         order_size_pct=0.06,
         min_order_size_usd=5.75,
         min_position_shares=5.75,
-        live_entry_order_retries=0,
     )
     trader.executor = _make_entry_executor(captured)
     state = _DummyState()
@@ -1516,7 +1401,6 @@ def test_live_buy_limit_caps_limit_price_at_fill_plus_slip_budget():
         order_size_pct=0.06,
         min_order_size_usd=5.75,
         min_position_shares=5.75,
-        live_entry_order_retries=0,
     )
     trader.executor = _make_entry_executor(captured)
     state = _DummyState()
@@ -1558,7 +1442,6 @@ def test_live_buy_limit_keeps_safety_cap_when_fill_plus_slip_exceeds_cap():
         order_size_pct=0.06,
         min_order_size_usd=5.75,
         min_position_shares=5.75,
-        live_entry_order_retries=0,
     )
     trader.executor = _make_entry_executor(captured)
     state = _DummyState()
@@ -1608,7 +1491,6 @@ def test_live_entry_no_longer_rejects_on_thin_top_of_book():
         order_size_pct=0.06,
         min_order_size_usd=5.75,
         min_position_shares=5.75,
-        live_entry_order_retries=0,
     )
     trader.executor = _make_entry_executor(captured)
     state = _DummyState()

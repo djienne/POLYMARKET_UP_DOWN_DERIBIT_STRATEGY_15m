@@ -8,6 +8,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+from ._io import rotate_compressed
+
+ROTATE_BYTES = 64_000_000
 
 HEADER = [
     "timestamp",
@@ -96,16 +99,7 @@ class GridEntryDiagnosticsLogger:
         self._reset_current_file()
 
     def _reset_current_file(self) -> None:
-        if self.path.exists() and self.path.stat().st_size > 0:
-            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-            rotated = self.path.with_name(f"{self.path.stem}.{stamp}{self.path.suffix}")
-            counter = 1
-            while rotated.exists():
-                rotated = self.path.with_name(
-                    f"{self.path.stem}.{stamp}.{counter}{self.path.suffix}"
-                )
-                counter += 1
-            self.path.replace(rotated)
+        rotate_compressed(self.path)
         with self.path.open("w", newline="", encoding="utf-8") as f:
             csv.writer(f).writerow(HEADER)
         self._file_initialized = True
@@ -122,19 +116,17 @@ class GridEntryDiagnosticsLogger:
             if row.signal_price is not None
             else None
         )
-        order_size = (
-            round(float(row.order_size_usd), 2)
-            if row.order_size_usd is not None
-            else None
-        )
         return (
             row.market_id,
-            row.instance_id,
+            # Instances differing only in TP/SL share the entry decision: log it once, not 9 times.
+            row.alpha_up,
+            row.alpha_down,
+            row.floor_up,
+            row.floor_down,
             row.direction,
             row.rejection_reason,
             selected,
             signal,
-            order_size,
         )
 
     def log(self, row: GridEntryDiagnostic, *, liquidity_mode: str = "") -> None:
@@ -200,6 +192,8 @@ class GridEntryDiagnosticsLogger:
                     row.liquidity_mode,
                 ])
         self._buffer.clear()
+        if self.path.stat().st_size > ROTATE_BYTES:
+            self._reset_current_file()
 
     def close(self) -> None:
         self.flush()

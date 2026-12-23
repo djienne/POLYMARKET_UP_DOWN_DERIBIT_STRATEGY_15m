@@ -225,6 +225,15 @@ def test_live_tick_eval_header_matches_expanded_diagnostic_row(tmp_path):
     assert row["post_eval_order_id"] == "entry-1"
     assert row["post_eval_order_ambiguous"] == "1"
     assert "cancel_not_confirmed" in row["post_eval_order_metadata"]
+    assert float(row["up_executable_price"]) == tick.up_order_book.best_ask and float(row["up_ask_size"]) > 0
+
+    # Nobody selling UP: record no price, not the mid.
+    empty = replace(tick, up_order_book=replace(tick.up_order_book, best_ask=0.0, asks=[]))
+    trader._log_live_tick_diagnostics(empty, skipped_before_eval=False)
+    with open(trader.config.live_tick_eval_file, newline="", encoding="utf-8") as f:
+        row = list(csv.DictReader(f))[-1]
+    assert row["up_executable_price"] == row["up_ask_size"] == "" and row["up_has_edge"] == "0"
+    assert float(row["up_poly_prob"]) == tick.poly_prob_up and float(row["down_executable_price"]) > 0
 
 
 def test_live_tick_with_pending_entry_does_not_crash_and_logs_blocker(tmp_path):

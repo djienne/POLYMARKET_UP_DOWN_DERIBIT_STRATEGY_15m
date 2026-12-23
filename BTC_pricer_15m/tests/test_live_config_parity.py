@@ -30,10 +30,6 @@ live:
   live_entry_spot_recheck_enabled: true
   live_entry_spot_recheck_buffer_usd: 5.0
   entry_cancel_timeout_s: {entry_cancel_timeout_s}
-  live_entry_order_retries: 5
-  live_entry_retry_window_seconds: 5.0
-  live_entry_retry_delay_seconds: 0.5
-  live_entry_retry_price_guard: 0.02
 """,
         encoding="utf-8",
     )

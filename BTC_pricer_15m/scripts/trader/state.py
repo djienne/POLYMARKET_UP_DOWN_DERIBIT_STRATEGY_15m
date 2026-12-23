@@ -2,15 +2,18 @@
 
 import csv
 import json
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
 
 from .config import TraderConfig
-from ._io import atomic_write_json
+from ._io import atomic_write_json, rotate_compressed
 from .persistence import SqliteStore
 from .position import Direction, MicroPosition as Position, Trade, TradeResult
 
+
+ROTATE_BYTES = 64_000_000  # about three days of ticks, 5 MB compressed
 
 LIVE_TICK_EVAL_HEADER = (
     "timestamp,market_id,model_used,spot_source,elapsed_seconds,remaining_seconds,"
@@ -25,7 +28,8 @@ LIVE_TICK_EVAL_HEADER = (
     "post_eval_rejection_details,post_eval_capital_source,"
     "post_eval_raw_order_size_usd,post_eval_order_size_usd,"
     "post_eval_capital_before_entry,post_eval_order_id,post_eval_order_ambiguous,"
-    "post_eval_token_id,post_eval_rechecked_price,post_eval_order_metadata"
+    "post_eval_token_id,post_eval_rechecked_price,post_eval_order_metadata,"
+    "up_ask_size,down_ask_size,book_age_s"
 )
 
 MIRROR_SIGNAL_AUDIT_HEADER = (
@@ -88,6 +92,7 @@ class StateManager:
         # Reset only when load() finds a stale value persisted across a restart.
         self.last_entered_market_id: Optional[str] = None
         self.last_updated: datetime = datetime.now(timezone.utc)
+        self._last_saved: tuple[str, float] = ("", 0.0)
 
         if not self.config.paper_mode:
             self._reset_current_run_logs()
@@ -96,13 +101,9 @@ class StateManager:
         risk_current_path = getattr(self.config, "risk_events_current_file", None)
         live_tick_eval_path = getattr(self.config, "live_tick_eval_file", None)
         mirror_audit_current_path = getattr(self.config, "mirror_signal_audit_current_file", None)
-        for path in (risk_current_path, live_tick_eval_path, mirror_audit_current_path):
-            if path is None:
-                continue
-            try:
-                self._rotate_current_run_log(path)
-            except FileNotFoundError:
-                pass
+        # Only the ticks are archived: the other rows are also in the cumulative files.
+        if live_tick_eval_path is not None:
+            rotate_compressed(live_tick_eval_path)
         if risk_current_path is not None:
             risk_current_path.parent.mkdir(parents=True, exist_ok=True)
             risk_current_path.write_text("timestamp,mode,kind,details\n", encoding="utf-8")
@@ -112,18 +113,6 @@ class StateManager:
         if mirror_audit_current_path is not None:
             mirror_audit_current_path.parent.mkdir(parents=True, exist_ok=True)
             mirror_audit_current_path.write_text(MIRROR_SIGNAL_AUDIT_HEADER + "\n", encoding="utf-8")
-
-    @staticmethod
-    def _rotate_current_run_log(path: Path) -> None:
-        if not path.exists():
-            return
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        rotated = path.with_name(f"{path.stem}.{stamp}{path.suffix}")
-        counter = 1
-        while rotated.exists():
-            rotated = path.with_name(f"{path.stem}.{stamp}.{counter}{path.suffix}")
-            counter += 1
-        path.replace(rotated)
 
     @staticmethod
     def _append_csv_row(path: Path, header: str, row: list[str]) -> None:
@@ -220,7 +209,10 @@ class StateManager:
         return True
 
     def save(self) -> None:
-        """Save state to file atomically (write to temp, then rename)."""
+        """Save state to file atomically (write to temp, then rename).
+
+        Called every tick. An unchanged state is written once a minute, as a sign of life.
+        """
         self.last_updated = datetime.now(timezone.utc)
 
         # Ensure directory exists
@@ -251,7 +243,13 @@ class StateManager:
             ),
             "last_entered_market_id": self.last_entered_market_id,
         }
+        content = json.dumps({**data, "last_updated": None}, default=str)
+        if content == self._last_saved[0] and time.monotonic() - self._last_saved[1] < 60:
+            return
+        self._write_snapshot(data)
+        self._last_saved = content, time.monotonic()
 
+    def _write_snapshot(self, data: dict) -> None:
         if self._sqlite_store is not None:
             self._sqlite_store.save_state_snapshot(
                 mode=self.mode,
@@ -607,12 +605,12 @@ class StateManager:
         chosen_direction: str,
         up_model_prob: float,
         up_poly_prob: float,
-        up_executable_price: float,
+        up_executable_price: Optional[float],
         up_required_prob: float,
         up_has_edge: bool,
         down_model_prob: float,
         down_poly_prob: float,
-        down_executable_price: float,
+        down_executable_price: Optional[float],
         down_required_prob: float,
         down_has_edge: bool,
         entry_signal_present: bool = False,
@@ -636,6 +634,9 @@ class StateManager:
         post_eval_token_id: str = "",
         post_eval_rechecked_price: Optional[float] = None,
         post_eval_order_metadata: str = "",
+        up_ask_size: Optional[float] = None,
+        down_ask_size: Optional[float] = None,
+        book_age_s: Optional[float] = None,
     ) -> None:
         if self.config.paper_mode:
             return
@@ -659,12 +660,12 @@ class StateManager:
             chosen_direction,
             f"{up_model_prob:.6f}",
             f"{up_poly_prob:.6f}",
-            f"{up_executable_price:.6f}",
+            _csv_float(up_executable_price),
             f"{up_required_prob:.6f}",
             "1" if up_has_edge else "0",
             f"{down_model_prob:.6f}",
             f"{down_poly_prob:.6f}",
-            f"{down_executable_price:.6f}",
+            _csv_float(down_executable_price),
             f"{down_required_prob:.6f}",
             "1" if down_has_edge else "0",
             "1" if entry_signal_present else "0",
@@ -688,7 +689,12 @@ class StateManager:
             post_eval_token_id,
             _csv_float(post_eval_rechecked_price),
             post_eval_order_metadata,
+            _csv_float(up_ask_size),
+            _csv_float(down_ask_size),
+            _csv_float(book_age_s),
         ]
+        if path.exists() and path.stat().st_size > ROTATE_BYTES:
+            rotate_compressed(path)
         self._append_csv_row(path, LIVE_TICK_EVAL_HEADER, row)
 
     def log_friction_realized(
@@ -957,22 +963,6 @@ class StateManager:
         now = datetime.now(timezone.utc)
         elapsed_secs = (now - self.last_tp_fill_time).total_seconds()
         return elapsed_secs < self.config.grace_period_seconds
-
-    def get_unrealized_pnl(self, price_lookup: Callable[[Position], float]) -> float:
-        """Calculate unrealized P&L for all open positions.
-
-        Args:
-            price_lookup: Function that takes a Position and returns the current price.
-
-        Returns:
-            Total unrealized P&L across all open positions.
-        """
-        total = 0.0
-        for pos in self.open_positions:
-            current_price = price_lookup(pos)
-            market_value = pos.shares * current_price
-            total += market_value - pos.cost_basis
-        return total
 
     def add_position(self, position: Position) -> None:
         """Add a new open position."""

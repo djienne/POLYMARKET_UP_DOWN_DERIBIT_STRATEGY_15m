@@ -484,8 +484,6 @@ class LiveExecutor(Executor):
         since_ts = started_at if started_at is not None else _time.time() - max(seconds, 1.0)
         last_status: dict = {}
         last_balance: Optional[float] = None
-        balance_error = ""
-        active_after_cancel = False
         attempts = 0
         size_matched = max(0.0, float(previous_size_matched or 0.0))
         fill_price = float(fallback_price or 0.0)
@@ -494,6 +492,10 @@ class LiveExecutor(Executor):
 
         while True:
             attempts += 1
+            # Judge each poll on its own: a cancel takes a moment to show, and one early
+            # "live" or one failed read must not mark a clean result as ambiguous.
+            balance_error = ""
+            active_after_cancel = False
             status = self.get_order_status(order_id) or {}
             if status:
                 last_status = status
@@ -544,15 +546,7 @@ class LiveExecutor(Executor):
                     balance_delta = max(0.0, last_balance - pre_balance)
 
             observed_shares = max(size_matched, balance_delta, observed_trade_shares)
-            if observed_shares > 0.01:
-                if active_after_cancel:
-                    return OrderResult(
-                        success=False, order_id=order_id, shares_filled=observed_shares,
-                        avg_fill_price=fill_price, total_cost=observed_shares * fill_price,
-                        ambiguous=True, submission_state="uncertain",
-                        error_message="Partial buy fill remains pending until residual cancellation is verified",
-                        metadata=metadata | {"final_reason": "post_cancel_status_active"},
-                    )
+            if observed_shares > 0.01 and not active_after_cancel:
                 final_price = fill_price or observed_trade_price or fallback_price
                 final_cost = observed_shares * final_price
                 metadata.update({
@@ -585,10 +579,11 @@ class LiveExecutor(Executor):
             return OrderResult(
                 success=False,
                 order_id=order_id,
-                shares_filled=size_matched,
+                shares_filled=observed_shares,
                 avg_fill_price=fill_price,
-                total_cost=size_matched * fill_price,
+                total_cost=observed_shares * fill_price,
                 ambiguous=True,
+                submission_state="uncertain",
                 error_message=(
                     f"{reason_prefix} remained ambiguous after {seconds:.1f}s; "
                     "buy order may still be live"
@@ -2070,6 +2065,8 @@ class LiveExecutor(Executor):
         token_id: Optional[str],
         since_timestamp: float,
         target_shares: float,
+        *,
+        retry: bool = True,
     ) -> Optional[float]:
         """Sum actual USDC received from SELL fills for this position.
 
@@ -2086,7 +2083,8 @@ class LiveExecutor(Executor):
 
         Retries with 0s/2s/4s/8s backoff while the Polymarket indexer
         catches up. Returns None if the history is still empty after
-        all retries — caller falls back to planned proceeds.
+        all retries — caller falls back to planned proceeds. ``retry=False``
+        looks once: the periodic pass holds the lock that entries and stops need.
         """
         self.last_proceeds_source = ""
         self.last_proceeds_receipt = None
@@ -2095,7 +2093,7 @@ class LiveExecutor(Executor):
             from py_clob_client_v2 import TradeParams
 
             our_uuid = self._our_uuid()
-            delays = [0, 2, 4, 8]
+            delays = [0, 2, 4, 8] if retry else [0]
             raw_trades: list = []
             for delay in delays:
                 if delay > 0:

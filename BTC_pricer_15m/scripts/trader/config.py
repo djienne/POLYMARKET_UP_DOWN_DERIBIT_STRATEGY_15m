@@ -106,7 +106,7 @@ class InstanceParams:
 
 @dataclass
 class GridConfig:
-    """Shared configuration loaded from config_grid.json."""
+    """Shared configuration loaded from config.yaml (grid:)."""
 
     experiment_id: str = "legacy"
 
@@ -153,7 +153,7 @@ class GridConfig:
 
     # Hybrid calibration knobs (mirror TraderConfig). Default OFF for the grid
     # to preserve historical behaviour; set hybrid_calibration_enabled=true in
-    # config_grid.json to delegate calibration to the shared calc daemon.
+    # config.yaml to delegate calibration to the shared calc daemon.
     hybrid_calibration_enabled: bool = False
     hybrid_remote_inbox_enabled: bool = True
     hybrid_local_worker_enabled: bool = False
@@ -179,7 +179,6 @@ class GridConfig:
     # finalize tick's then-current probability (what live's real order
     # executes against) instead of the stage-time snapshot. Inert while
     # local_prob_eval is off.
-    staged_finalize_fresh_prob: bool = True
     polygon_rpc_urls: tuple[str, ...] = DEFAULT_POLYGON_RPC_URLS
 
     # Mirror signal stream. When enabled, the grid publishes trade lifecycle
@@ -441,8 +440,6 @@ class TraderConfig:
 
     # Stop-loss
     stop_loss_pct: float = 0.0     # 0 = disabled
-    exit_order_timeout_seconds: int = 60
-    exit_order_refresh_seconds: int = 5
 
     # Timing (15-minute market specific)
     no_trade_first_seconds: int = 300   # First 5 min blocked (barrier settling)
@@ -490,13 +487,6 @@ class TraderConfig:
     post_cancel_reconcile_seconds: float = 3.0
     post_cancel_reconcile_poll_seconds: float = 0.5
     post_cancel_ambiguous_on_unreadable_balance: bool = True
-    # Live entry placement retry for transient CLOB errors such as
-    # Only a definite pre-submit failure or explicit rejection permits retry;
-    # missing order IDs and transport timeouts do not establish non-acceptance.
-    live_entry_order_retries: int = 5
-    live_entry_retry_window_seconds: float = 30.0
-    live_entry_retry_delay_seconds: float = 5.0
-    live_entry_retry_price_guard: float = 0.02
 
     # CLOB taker-health gate. The live trader writes a short, self-expiring
     # "taker outage" flag whenever a real order POST is refused by the CLOB
@@ -521,7 +511,6 @@ class TraderConfig:
     availability_gate_min_confidence: str = "confirmed"
     availability_coalesce_gap_seconds: float = 120.0
     availability_ledger_path: str = "results/availability_ledger.csv"
-    availability_events_path: str = "results/availability_events.csv"
     shared_availability_ledger_path: str = ""
 
     # Delayed-order handling; pending_entry_max_age may need re-tuning if the
@@ -537,7 +526,7 @@ class TraderConfig:
     # Default 10-20s leaves enough CPU headroom on a 2-vCPU VPS while still
     # producing ~3 backup calibrations/minute. Offload typically delivers
     # faster, so most worker events get superseded; override to 0.0/0.0 in
-    # config_trader_live.json if you want maximum redundancy.
+    # config.yaml live: if you want maximum redundancy.
     hybrid_local_worker_delay_min_seconds: float = 10.0
     hybrid_local_worker_delay_max_seconds: float = 20.0
     # Per-consumer inbox directory (relative to project root). When the shared
@@ -564,7 +553,6 @@ class TraderConfig:
     local_prob_eval_enabled: bool = False
     local_eval_event_max_age_s: float = 30.0
     local_eval_spot_max_age_s: float = 2.0
-    staged_finalize_fresh_prob: bool = True
     polygon_rpc_urls: tuple[str, ...] = DEFAULT_POLYGON_RPC_URLS
 
     # This process's SharedDataFeed paper-simulation knobs (trader_feed_config).
@@ -704,8 +692,6 @@ class TraderConfig:
             "pending_entry_max_age_seconds",
         ):
             _validate_number_range(name, getattr(self, name), min_value=0)
-        _validate_number_range("exit_order_timeout_seconds", self.exit_order_timeout_seconds, min_value=0, min_inclusive=False)
-        _validate_number_range("exit_order_refresh_seconds", self.exit_order_refresh_seconds, min_value=0, min_inclusive=False)
         _validate_number_range("history_reconcile_interval_seconds", self.history_reconcile_interval_seconds, min_value=0)
         _validate_number_range("max_concurrent_positions", self.max_concurrent_positions, min_value=1)
         _validate_number_range("max_slippage_estimate_pct", self.max_slippage_estimate_pct, min_value=0, max_value=1)
@@ -724,10 +710,6 @@ class TraderConfig:
             min_value=0,
             min_inclusive=False,
         )
-        _validate_number_range("live_entry_order_retries", self.live_entry_order_retries, min_value=0)
-        _validate_number_range("live_entry_retry_window_seconds", self.live_entry_retry_window_seconds, min_value=0)
-        _validate_number_range("live_entry_retry_delay_seconds", self.live_entry_retry_delay_seconds, min_value=0)
-        _validate_number_range("live_entry_retry_price_guard", self.live_entry_retry_price_guard, min_value=0, max_value=1)
         _validate_number_range("clob_health_default_cooldown_seconds", self.clob_health_default_cooldown_seconds, min_value=0)
         _validate_number_range("clob_health_max_cooldown_seconds", self.clob_health_max_cooldown_seconds, min_value=0)
         _validate_number_range("clob_reads_probe_ttl_seconds", self.clob_reads_probe_ttl_seconds, min_value=0)

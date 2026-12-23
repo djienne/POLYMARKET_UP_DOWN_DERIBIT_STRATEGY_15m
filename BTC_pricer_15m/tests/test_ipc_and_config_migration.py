@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import redis
@@ -150,16 +151,9 @@ def test_market_orchestrator_persists_json_and_sqlite(tmp_path: Path) -> None:
         strike_offset_s=0.0,
         strike_source="polymarket",
     ) is True
-    orch.finalize(
-        market_id="btc-updown-15m-market",
-        window_start=start,
-        window_end=end,
-        strike=80000.0,
-        strike_offset_s=0.0,
-        settlement_price=80010.0,
-        settlement_offset_s=0.0,
-        settlement_source="polymarket",
-    )
+    orch.finalize_payout("btc-updown-15m-market", SimpleNamespace(
+        condition_id="c", payout_by_token={"up": 1.0}, source="polymarket", observed_at=end.isoformat(),
+    ))
 
     json_payload = json.loads(
         (tmp_path / "settlements" / "btc-updown-15m-market.json").read_text()
@@ -205,11 +199,10 @@ def test_market_orchestrator_restores_from_sqlite_without_json_exports(tmp_path:
         strike_source="polymarket",
     ) is False
 
-    barriers, pending, chain_broken = orch.restore_state()
+    barriers, pending = orch.restore_state()
 
     assert barriers[market_id] == (80000.0, "chain_broken", 0.0)
     assert pending[market_id].window_end == end
-    assert market_id in chain_broken
 
 
 def test_single_yaml_can_load_calc_grid_and_live_sections(tmp_path: Path) -> None:

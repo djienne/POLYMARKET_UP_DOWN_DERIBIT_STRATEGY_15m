@@ -96,7 +96,7 @@ The 1296-instance paper experiment is `twap_v5_20260905`. A legacy snapshot is
 rejected by its experiment identity. Archive old **paper** outputs deliberately
 before a new baseline; preserve live history and historical research evidence.
 Compare live with the parameter-matched mirror or `--live-shadow`, not the
-leaderboard winner. Current no-entry windows are the first 300 and final 180
+leaderboard winner. Current no-entry windows are the first 120 and final 180
 seconds; recheck canonical config when changing them.
 
 ## Verification after changes
@@ -106,8 +106,6 @@ From `BTC_pricer_15m/`, rebuild before testing the current image:
 ```powershell
 docker compose --profile local-live build
 docker compose run --rm --no-deps -v /app/results calc python -m pytest
-docker compose run --rm --no-deps dashboard python -m pytest
-docker compose run --rm --no-deps dashboard python -m pyflakes app tests ../manage.py ../live_manager.py ../management_tests
 ```
 
 The calc command replaces the live results bind mount with an isolated anonymous volume.
@@ -117,16 +115,14 @@ pointing to a disposable Redis broker. Supply it with `compose run -e
 TEST_REDIS_URL=redis://<test-container>:6379/0`; never point tests at production Redis.
 
 Calc's full suite includes the mandatory undefined-name check in
-`tests/test_pyflakes_smoke.py`. Dashboard pytest includes management tests
-outside its backend directory. Its image build runs frontend behavior tests
-and TypeScript/Vite compilation. Test fixtures must use isolated results paths;
+`tests/test_pyflakes_smoke.py`. Test fixtures must use isolated results paths;
 do not run experiments against live state.
 
 Recreate all authorized services after code/config changes with root
 `python .\manage.py restart --build`. Preserve deliberate stops and unresolved
 safety latches; do not acknowledge a fault merely to complete a deployment.
 Check service health, advancing worker heartbeats, input freshness, rejection
-reasons and actual fills/account balances after restart. Dashboard HTTP health
+reasons and actual fills/account balances after restart. Container health
 alone does not establish trading readiness or strategy profitability.
 
 ## Interpreting and repairing outputs

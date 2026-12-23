@@ -397,42 +397,6 @@ class PaperExecutor(Executor):
             return True
         return False
 
-    def simulate_order_fill(self, order_id: str, fill_amount: Optional[float] = None) -> bool:
-        """Simulate a fill on a limit order (for testing).
-
-        Args:
-            order_id: The order ID to fill.
-            fill_amount: Amount to fill. If None, fills completely.
-
-        Returns:
-            True if order was filled/partially filled.
-        """
-        if order_id not in self._simulated_orders:
-            return False
-
-        order = self._simulated_orders[order_id]
-        if order["status"] != "open":
-            return False
-
-        original_size = order["original_size"]
-        if fill_amount is None:
-            fill_amount = original_size
-
-        old_matched = order["size_matched"]
-        new_matched = min(old_matched + fill_amount, original_size)
-        order["size_matched"] = new_matched
-        delta = new_matched - old_matched
-        token_id = order["token_id"]
-        if order["side"] == "SELL":
-            self._simulated_positions[token_id] = max(0.0, self._simulated_positions.get(token_id, 0.0) - delta)
-        else:
-            self._simulated_positions[token_id] = self._simulated_positions.get(token_id, 0.0) + delta
-
-        if new_matched >= original_size:
-            order["status"] = "matched"
-
-        return True
-
     @property
     def is_live(self) -> bool:
         """Return False - this is paper trading."""

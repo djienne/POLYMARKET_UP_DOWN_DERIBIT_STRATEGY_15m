@@ -171,6 +171,7 @@ def reconcile_pending_proceeds(
                 token_id=_token_id_for(trader, trade),
                 since_timestamp=trade.opened_at.timestamp(),
                 target_shares=trade.shares,
+                retry=False,
             )
         except Exception as exc:
             print(

@@ -19,6 +19,9 @@ import requests
 from eth_utils import keccak
 
 TWAP_PAYOFF = "chainlink_twap_60s"
+# These books change several times a second. Untouched for this long means the venue has
+# stopped: the price looks tradable, but no order fills (5% of ticks, Sep-Nov 2026).
+FROZEN_BOOK_SECONDS = 15.0
 AUTHORITATIVE_PAYOUT_SOURCES = frozenset({"polymarket_resolved_outcome", "conditional_tokens_payout"})
 # Polymarket's documented Polygon mainnet CTF deployment.
 CONDITIONAL_TOKENS_ADDRESS = "0x4D97DCd97eC945f40cF65F87097ACe5EA0476045"
@@ -280,6 +283,17 @@ def payout_for_position(payouts, token_id: str, direction) -> Optional[float]:
         return None
 
 
+def book_age_seconds(tick, now: Optional[datetime] = None) -> Optional[float]:
+    """Seconds since either side's book last changed, by Polymarket's own stamp; None if unstamped."""
+    changed = []
+    for name in ("up_order_book", "down_order_book"):
+        try:
+            changed.append(int(getattr(tick, name, None).timestamp) / 1000.0)
+        except (AttributeError, TypeError, ValueError):
+            pass
+    return (now or datetime.now(timezone.utc)).timestamp() - max(changed) if changed else None
+
+
 def entry_inputs_valid(tick, now: Optional[datetime] = None) -> tuple[bool, str]:
     """One entry predicate for grid and live; legacy in-memory fixtures remain usable."""
     if not getattr(tick, "contract_supported", True):
@@ -308,4 +322,7 @@ def entry_inputs_valid(tick, now: Optional[datetime] = None) -> tuple[bool, str]
             return False, reason
         if not 0.0 <= age <= limit:
             return False, reason
+    book_age = book_age_seconds(tick, now)
+    if book_age is not None and book_age > FROZEN_BOOK_SECONDS:
+        return False, "frozen_book"
     return True, ""

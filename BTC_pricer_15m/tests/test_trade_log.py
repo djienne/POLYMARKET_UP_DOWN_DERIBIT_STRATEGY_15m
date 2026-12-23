@@ -93,6 +93,13 @@ def test_grid_entry_diagnostics_logger_writes_rejections_and_entries(tmp_path):
     logger.log(row(rejection_details='{"required_usd": "72.73", "retry": true}'), liquidity_mode="capacity_aware")
     logger.log(
         row(
+            instance_id=775,
+            tp_pct=0.30,  # same entry rule, other TP: same decision, not logged again
+        ),
+        liquidity_mode="capacity_aware",
+    )
+    logger.log(
+        row(
             instance_id=774,
             entered=True,
             rejection_reason="",

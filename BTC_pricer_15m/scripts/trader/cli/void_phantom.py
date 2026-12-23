@@ -476,71 +476,18 @@ def _apply_state_reconcile(
     return True
 
 
-def _query_reconcile_history_proceeds(
-    state_path: Path,
-    position_id: str,
-) -> Optional[float]:
-    """Return Polymarket SELL proceeds using the full history reconciler."""
-    try:
-        from scripts import reconcile_live_history as history
-    except ImportError as exc:
-        print(f"  ERROR: cannot import reconcile_live_history: {exc}")
-        return None
-
-    try:
-        state = json.loads(state_path.read_text(encoding="utf-8-sig"))
-    except Exception as exc:
-        print(f"  ERROR: cannot read state: {exc}")
-        return None
-
-    try:
-        client, funder = history._init_client()
-        pm_trades, _our_uuid = history._fetch_all_trades(client, funder)
-        reconciled = history._reconcile(state.get("closed_positions") or [], pm_trades)
-    except SystemExit:
-        raise
-    except Exception as exc:
-        print(f"  ERROR: reconcile_live_history query failed: {exc}")
-        return None
-
-    for row in reconciled:
-        if row.position_id != position_id:
-            continue
-        if row.pm_proceeds is None:
-            print(f"  ERROR: Polymarket history matched no proceeds for id={position_id}")
-            return None
-        notes = "; ".join(row.notes) if row.notes else "matched"
-        print(
-            f"  Polymarket history: proceeds=${row.pm_proceeds:.6f} "
-            f"(cost=${(row.pm_cost or 0.0):.6f}, pnl=${(row.pm_pnl or 0.0):+.6f}; {notes})"
-        )
-        return float(row.pm_proceeds)
-
-    print(f"  ERROR: id={position_id} not found in reconciled history")
-    return None
-
-
 def cmd_reconcile_from_history(args: argparse.Namespace) -> int:
     """Update an existing trade row's proceeds (and derived pnl /
-    pnl_pct / exit_price / proceeds_source) using either an explicit
-    --proceeds value (e.g. from the user's Polymarket export download)
-    or a fresh /data/trades query through the live executor.
+    pnl_pct / exit_price / proceeds_source) using an explicit
+    --proceeds value (e.g. from the user's Polymarket export download).
 
-    Use case 1: today's e312391d-p (recorded as $0 because reconcile_position
+    Example: e312391d-p (recorded as $0 because reconcile_position
     fell back to entry_price). User downloaded Polymarket history,
     summed sells: $5.5195 + $3.310798 = $8.8303. Run:
        reconcile-from-history e312391d-p --proceeds 8.83
-    Use case 2: any tentative row where /data/trades has now indexed:
-       reconcile-from-history <id>     # auto-queries
     """
     print(f"reconcile-from-history id={args.position_id}")
     proceeds = args.proceeds
-    if proceeds is None:
-        state_path = _resolve_state_path(args.state)
-        proceeds = _query_reconcile_history_proceeds(state_path, args.position_id)
-        if proceeds is None or proceeds <= 0:
-            print("  Polymarket history returned no proceeds; no changes applied.")
-            return 1
     csv_changed = state_changed = False
     if not args.skip_csv:
         csv_changed = _do_csv_reconcile(
@@ -659,17 +606,17 @@ def main(argv: Optional[list[str]] = None) -> int:
         "reconcile-from-history",
         help=(
             "Update an existing trade's proceeds using Polymarket history. "
-            "Pass --proceeds X to set explicitly (e.g. from the Polymarket "
-            "CSV export); omit to auto-query /data/trades via the live "
-            "executor (only works if the trade has a stored exit_order_id)."
+            "Pass the net amount received with --proceeds, e.g. from the "
+            "Polymarket CSV export."
         ),
     )
     p_rec.add_argument("position_id")
     p_rec.add_argument(
         "--proceeds",
         type=float,
+        required=True,
         help=(
-            "Explicit proceeds value in USDC. Overrides /data/trades query. "
+            "Proceeds in USDC, after fees. "
             "For e312391d (today's split TP): sum of sells from Polymarket "
             "export = 5.5195 + 3.310798 = 8.83."
         ),

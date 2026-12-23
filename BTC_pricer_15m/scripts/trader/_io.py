@@ -3,12 +3,48 @@
 from __future__ import annotations
 
 import csv
+import gzip
 import json
 import os
+import shutil
 import tempfile
+import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Mapping, Sequence
+
+
+def rotate_compressed(path: Path) -> threading.Thread | None:
+    """Move a log aside as ``<stem>.<UTC stamp>.csv.gz``; a header-only file is just dropped.
+
+    Compression (about 15:1 on these logs) runs in a thread so the trading loop never
+    waits. The plain copy is removed only once the .gz is complete, so a crash in between
+    leaves the data uncompressed, not lost.
+    """
+    path = Path(path)
+    if not path.exists():
+        return None
+    with path.open("rb") as f:
+        f.readline()
+        if not f.readline():
+            f.close()
+            path.unlink()
+            return None
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    plain = path.with_name(f"{path.stem}.{stamp}{path.suffix}")
+    path.replace(plain)
+
+    def compress() -> None:
+        part = plain.with_name(plain.name + ".gz.part")
+        with plain.open("rb") as src, gzip.open(part, "wb") as dst:
+            shutil.copyfileobj(src, dst)
+        part.replace(plain.with_name(plain.name + ".gz"))
+        plain.unlink()
+
+    worker = threading.Thread(target=compress, name="log-compress", daemon=True)
+    worker.start()
+    return worker
 
 
 def ensure_trailing_newline(path: Path) -> bool:

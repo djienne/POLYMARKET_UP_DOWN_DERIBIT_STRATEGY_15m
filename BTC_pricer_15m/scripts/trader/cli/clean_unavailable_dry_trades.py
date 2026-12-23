@@ -59,7 +59,6 @@ from scripts.trader.cli._shared import (
     read_csv_header as _read_header,
 )
 
-DEFAULT_INSTANCE = {"15m": 1271, "5m": None}
 DEFAULT_MIN_QUIET_SECONDS = 30.0
 GRID_CLOSE_EVENTS = {
     "TP_FILLED", "TP_SIGNAL_MARKET_EXIT", "WIN_EXPIRY", "LOSS_EXPIRY",
@@ -459,10 +458,7 @@ def run(args: argparse.Namespace) -> int:
     elif args.instance is not None:
         instance_ids = {int(args.instance)}
     else:
-        default = DEFAULT_INSTANCE.get(args.bot)
-        if default is None:
-            raise SystemExit(f"--instance or --all required for bot {args.bot}")
-        instance_ids = {default}
+        raise SystemExit("--instance or --all required")
 
     since = _parse_dt(args.since) if args.since else None
     until = _parse_dt(args.until) if args.until else None
@@ -541,7 +537,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     )
     p.add_argument("--bot", choices=["15m", "5m"], default="15m")
     p.add_argument("--results", default="results", help="results dir (default: results)")
-    p.add_argument("--instance", type=int, help="grid instance_id (default: live mirror, 1271 for 15m)")
+    p.add_argument("--instance", type=int, help="grid instance_id (the live mirror is in the live log)")
     p.add_argument("--all", action="store_true", help="all instances (report scope; use with care)")
     p.add_argument("--since", help="ISO ts; ignore entries opened before this")
     p.add_argument("--until", help="ISO ts; ignore entries opened after this")

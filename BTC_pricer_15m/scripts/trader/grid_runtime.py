@@ -479,7 +479,7 @@ def resolve_grid_python() -> Path:
     raise FileNotFoundError(f"Could not locate the {CONDA_ENV_NAME} Python executable")
 
 
-def start_grid_process(workdir: Path, config_path: str = "config_grid.json", verbose: bool = True) -> int:
+def start_grid_process(workdir: Path, config_path: str = "config.yaml", verbose: bool = True) -> int:
     """Launch one detached grid runner in the configured environment."""
     workdir = Path(workdir).resolve()
     python_path = resolve_grid_python()

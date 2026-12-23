@@ -198,24 +198,11 @@ def resolve_parity_instance(args: argparse.Namespace) -> int | None:
         return args.parity_instance
     unified_path = repo_root() / "config.yaml"
     try:
-        if unified_path.exists():
-            live_cfg = TraderConfig.from_json(unified_path)
-            grid_cfg = GridConfig.from_json(unified_path)
-            return resolve_mirror_instance_id(
-                grid_config=grid_cfg,
-                live_config=live_cfg,
-                requested="auto",
-            )
-        else:
-            live_path = repo_root() / "config_trader_live.json"
-            grid_path = repo_root() / "config_grid.json"
-            live_cfg = TraderConfig.from_json(live_path)
-            grid_cfg = GridConfig.from_json(grid_path)
-            return resolve_mirror_instance_id(
-                grid_config=grid_cfg,
-                live_config=live_cfg,
-                requested="auto",
-            )
+        return resolve_mirror_instance_id(
+            grid_config=GridConfig.from_json(unified_path),
+            live_config=TraderConfig.from_json(unified_path),
+            requested="auto",
+        )
     except (OSError, json.JSONDecodeError, ValueError):
         return None
 
@@ -745,8 +732,6 @@ def diagnose_and_stop(args: argparse.Namespace, trigger_line: str) -> int:
         "results/15m_risk_events.current.csv",
         "results/15m_live_tick_eval.current.csv",
         "config.yaml",
-        "config_trader_live.json",
-        "config_grid.json",
     ]:
         copy_if_exists(rel_path, diag_dir)
 

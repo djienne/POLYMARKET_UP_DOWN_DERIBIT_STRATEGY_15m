@@ -98,7 +98,7 @@ def test_fee_metadata_and_execution_time_survive_real_csv_replay(tmp_path):
     now = datetime(2026, 9, 5, tzinfo=timezone.utc)
     fee = {"enabled": True, "rate": .1, "exponent": 1, "takerOnly": True}
     metadata = {"condition_id": "condition-old", "payoff_kind": "chainlink_twap_60s", "averaging_window_seconds": 60,
-                "fee_schedule": fee}
+                "fee_schedule": fee, "outcome_token_ids": {"UP": "old-up-token", "DOWN": "old-down-token"}}
     path = tmp_path / "trades.csv"
     logger = TradeLogger(path)
     logger.log(TradeEvent(0, now, "ENTRY", "UP", "old-market", entry_price=.5, shares=10,
@@ -112,6 +112,7 @@ def test_fee_metadata_and_execution_time_survive_real_csv_replay(tmp_path):
     assert inst.position.condition_id == "condition-old"
     assert inst.position.payoff_kind == "chainlink_twap_60s"
     assert inst.position.decision_at == now
+    assert inst.position.token_id == "old-up-token"  # payouts are looked up by token
 
 
 def test_old_market_position_resolves_from_own_record_after_restart(tmp_path):
