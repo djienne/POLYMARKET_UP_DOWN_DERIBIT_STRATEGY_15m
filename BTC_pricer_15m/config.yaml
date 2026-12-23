@@ -297,6 +297,9 @@ live:
   live_recheck_delay_seconds: 1.0
   live_entry_spot_recheck_enabled: true
   live_entry_spot_recheck_buffer_usd: 5.0
+  # Real entries also accept the free price (exchange median levelled to GMX's copy
+  # of Chainlink), not only Polymarket's paid Chainlink feed. User decision 2026-12-23.
+  accept_gmx_spot_for_entry: true
   live_entry_order_retries: 5
   # Retry window aligned to the 30s mirror-signal TTL (was 60s): a doomed retry
   # storm past the signal's validity only blocked the event loop. Faster 5s

@@ -4,8 +4,8 @@ Primary source is Polymarket's public RTDS Chainlink BTC/USD stream. If that
 stream is stale, this module falls back to a median of top-of-book bid/ask mids
 from multiple exchange WebSockets. Binance REST is retained as a final last
 resort for uptime. When a Chainlink reference feed is given (GMX republishes
-Chainlink, ~2 s late), the median is shifted onto Chainlink's level by the recent
-median gap between the two; the source label then ends in ``+gmx``.
+Chainlink, ~2 s late), each exchange is first shifted onto Chainlink's level by its
+own recent median gap; the source label then ends in ``+gmx``.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ WS_MIN_SOURCES = 3
 # 5 s / 2 s old (2026-12-21), which failed the 2 s entry limit on most ticks. Use
 # only quotes this fresh when enough exchanges have one (90% of the time), else all.
 WS_PREFERRED_AGE_S = 1.0
-# Exchange-median-to-Chainlink gap: under ~1 bp on 2026-12-21 (BTCUSDT alone: ~8 bp).
+# Exchange-to-Chainlink gap, one per exchange. BTCUSDT alone sits ~8-13 bp higher.
 BASIS_WINDOW_S = 300
 BASIS_MIN_SAMPLES = 60       # ~1 min of reference seconds
 BASIS_STALE_AFTER_S = 30.0
@@ -524,9 +524,9 @@ class SpotAggregator:
     ):
         self._chainlink = chainlink_feed
         self._reference = reference_feed
-        self._medians: deque[tuple[int, float]] = deque()  # (computed at ms, median), last 10 s
-        self._gaps: deque[tuple[int, float]] = deque()  # (reference ts ms, gap bp), last BASIS_WINDOW_S
-        self._gap_bp: Optional[float] = None
+        self._quotes: deque[tuple[int, dict[str, float]]] = deque()  # (seen at ms, prices), last 10 s
+        self._gaps: dict[str, deque[tuple[int, float]]] = {}  # (reference ts ms, gap bp), last BASIS_WINDOW_S
+        self._last_reference_ms = 0
         self._rtds_stale_after_s = float(rtds_stale_after_s)
         self._ws_stale_after_s = float(ws_stale_after_s)
         if outlier_bps is None:
@@ -573,32 +573,40 @@ class SpotAggregator:
         if self._reference is not None:
             self._reference.stop()
 
-    def _chainlink_gap_bp(self, median: float) -> Optional[float]:
-        """Median (reference / our median - 1) in bp over BASIS_WINDOW_S, or None.
+    def _chainlink_gaps_bp(self, prices: dict[str, float]) -> dict[str, float]:
+        """Each exchange's own median (reference / quote - 1) in bp over BASIS_WINDOW_S.
 
-        Each reference price is compared with our median at the reference's own time,
+        One gap for the whole median is not enough: BTCUSDT was $60 above the dollar
+        exchanges on 2026-12-23, so whenever only one of those had a fresh quote the
+        median jumped $60 for one tick and moved a 43% probability to 77%.
+        Each reference price is compared with our quotes at the reference's own time,
         not at its ~2 s later arrival, so a moving market does not leak into the gap.
         Rounded to 0.1 bp so jitter in the gap does not publish extra ticks.
         """
         if self._reference is None:
-            return None
+            return {}
         now = _now_ms()
-        self._medians.append((now, median))
-        while self._medians[0][0] < now - 10_000:
-            self._medians.popleft()
+        self._quotes.append((now, prices))
+        while self._quotes[0][0] < now - 10_000:
+            self._quotes.popleft()
         info = self._reference.get_latest_price_info()
-        if info is not None and (not self._gaps or info["source_timestamp_ms"] > self._gaps[-1][0]):
-            ref_ms = info["source_timestamp_ms"]
-            at_ms, ours = min(self._medians, key=lambda m: abs(m[0] - ref_ms))
+        if info is not None and info["source_timestamp_ms"] > self._last_reference_ms:
+            ref_ms = self._last_reference_ms = info["source_timestamp_ms"]
+            at_ms, quotes = min(self._quotes, key=lambda q: abs(q[0] - ref_ms))
             if abs(at_ms - ref_ms) <= 500:
-                self._gaps.append((ref_ms, (info["price"] / ours - 1.0) * 10_000))
-                while self._gaps[0][0] < ref_ms - BASIS_WINDOW_S * 1000:
-                    self._gaps.popleft()
-                self._gap_bp = round(statistics.median(gap for _, gap in self._gaps), 1)
-        if (len(self._gaps) < BASIS_MIN_SAMPLES or now - self._gaps[-1][0] > BASIS_STALE_AFTER_S * 1000
-                or abs(self._gap_bp) > BASIS_MAX_BP):
-            return None
-        return self._gap_bp
+                for name, quote in quotes.items():
+                    self._gaps.setdefault(name, deque()).append((ref_ms, (info["price"] / quote - 1.0) * 10_000))
+        levels = {}
+        for name in prices:
+            gaps = self._gaps.get(name, deque())
+            while gaps and gaps[0][0] < now - BASIS_WINDOW_S * 1000:
+                gaps.popleft()
+            if len(gaps) < BASIS_MIN_SAMPLES or now - gaps[-1][0] > BASIS_STALE_AFTER_S * 1000:
+                continue
+            gap = statistics.median(gap for _, gap in gaps)
+            if abs(gap) <= BASIS_MAX_BP:
+                levels[name] = round(gap, 1)
+        return levels
 
     def health_summary(self) -> dict[str, bool]:
         return {name: feed.is_healthy for name, feed in self._feeds.items()}
@@ -625,11 +633,16 @@ class SpotAggregator:
         details["raw_prices"] = dict(prices)
         if len(prices) >= self._min_sources:
             newest_ms = _now_ms() - WS_PREFERRED_AGE_S * 1000
-            quick = {name: price for name, price in prices.items()
-                     if self._last_ws_observations.get(name, {}).get("source_timestamp_ms", 0) >= newest_ms}
-            filtered = self._reject_outliers(quick)
-            if len(filtered) < self._min_sources:
-                filtered = self._reject_outliers(prices)
+            gaps_bp = self._chainlink_gaps_bp(prices)
+            levelled = {name: prices[name] * (1.0 + bp / 10_000) for name, bp in gaps_bp.items()}
+            for group, suffix in ((levelled, "+gmx"), (prices, "")):  # never mix the two
+                quick = {name: price for name, price in group.items()
+                         if self._last_ws_observations.get(name, {}).get("source_timestamp_ms", 0) >= newest_ms}
+                filtered = self._reject_outliers(quick)
+                if len(filtered) < self._min_sources:
+                    filtered = self._reject_outliers(group)
+                if len(filtered) >= self._min_sources:
+                    break
             details["used_prices"] = dict(filtered)
             if len(filtered) >= self._min_sources:
                 spot = float(statistics.median(filtered.values()))
@@ -642,13 +655,9 @@ class SpotAggregator:
                     # republishing it cannot reset the oldest sample's age.
                     details["source_timestamp_ms"] = min(item["source_timestamp_ms"] for item in observations)
                     details["received_at_ms"] = min(item["received_at_ms"] for item in observations)
-                source = f"ws_median({names})"
-                gap_bp = self._chainlink_gap_bp(spot)
-                if gap_bp is not None:
-                    details["ws_median_price"] = spot
-                    details["chainlink_gap_bp"] = gap_bp
-                    spot *= 1.0 + gap_bp / 10_000
-                    source += "+gmx"
+                source = f"ws_median({names}){suffix}"
+                if suffix:
+                    details["chainlink_gaps_bp"] = gaps_bp
                 self._last_good_spot = spot
                 return (spot, source, details)
             details["ws_reject_reason"] = "insufficient_sources_after_outlier_filter"

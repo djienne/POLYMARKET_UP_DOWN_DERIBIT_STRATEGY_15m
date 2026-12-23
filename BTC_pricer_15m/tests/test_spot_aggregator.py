@@ -297,7 +297,7 @@ class TestChainlinkGap:
         assert GmxChainlinkFeed()._parse_price_from_message('{"op":"ack","channels":["prices"]}') is None
 
     def _run(self, seconds, delay_s=2, reference=lambda t: 1.0008 * (80_000 + 5 * t)):
-        """Our median rises $5/s; the reference is 8 bp higher but arrives ``delay_s`` late."""
+        """Our quote rises $5/s; the reference is 8 bp higher but arrives ``delay_s`` late."""
         ref = MagicMock()
         agg = SpotAggregator(enabled_feeds=[], rest_last_resort_enabled=False, reference_feed=ref)
         gap = None
@@ -306,7 +306,7 @@ class TestChainlinkGap:
             ref.get_latest_price_info.return_value = (
                 {"price": reference(seen), "source_timestamp_ms": seen * 1000} if seen >= 0 else None)
             with patch("scripts.trader.spot_aggregator._now_ms", return_value=t * 1000):
-                gap = agg._chainlink_gap_bp(80_000 + 5 * t)
+                gap = agg._chainlink_gaps_bp({"kraken": 80_000 + 5 * t}).get("kraken")
         return agg, gap
 
     def test_gap_is_time_aligned_despite_the_late_reference(self):
@@ -318,7 +318,31 @@ class TestChainlinkGap:
         assert self._run(120, reference=lambda t: 1.02 * (80_000 + 5 * t))[1] is None
         agg, _ = self._run(120)
         with patch("scripts.trader.spot_aggregator._now_ms", return_value=160_000):
-            assert agg._chainlink_gap_bp(80_600) is None  # last reference is 42 s old
+            assert agg._chainlink_gaps_bp({"kraken": 80_600}) == {}  # last reference is 42 s old
+
+    def test_spot_does_not_depend_on_which_exchanges_are_fresh(self):
+        """2026-12-23 08:41:46: one fresh dollar quote put the median on the $60 higher BTCUSDT level."""
+        prices = {"binance": 47_282.0, "bitfinex": 47_280.0, "bitstamp": 47_222.0, "coinbase": 47_221.0, "gemini": 47_223.0}
+        ref = MagicMock()
+        agg = SpotAggregator(enabled_feeds=[], rest_last_resort_enabled=False, reference_feed=ref)
+        for name, price in prices.items():
+            agg._feeds[name] = MagicMock(is_healthy=True)
+            agg._feeds[name].get_latest_price.return_value = price
+        start = int(time.time()) * 1000
+
+        def spot(t, slow=()):
+            now = start + t * 1000
+            ref.get_latest_price_info.return_value = {"price": 47_222.0, "source_timestamp_ms": now - 2000}
+            for name, price in prices.items():
+                agg._feeds[name].get_latest_price_info.return_value = {
+                    "price": price, "source_timestamp_ms": now - (3000 if name in slow else 100), "received_at_ms": now}
+            with patch("scripts.trader.spot_aggregator._now_ms", return_value=now):
+                return agg.get_aggregated_spot()
+        for t in range(100):
+            price, source, _ = spot(t)
+        assert abs(price - 47_222.0) < 0.5 and source.endswith("+gmx")
+        price, source, _ = spot(100, slow=("coinbase", "gemini"))
+        assert source == "ws_median(binance,bitfinex,bitstamp)+gmx" and abs(price - 47_222.0) < 0.5
 
     def test_slow_quotes_are_left_out_only_when_enough_fresh_ones_remain(self):
         now = int(time.time() * 1000)
@@ -349,7 +373,9 @@ class TestChainlinkGap:
                 "price": 80_000.0, "source_timestamp_ms": now - 100 * i, "received_at_ms": now}
             agg._feeds[name] = feed
         assert agg.get_aggregated_spot()[:2] == (80_000.0, "ws_median(binance,coinbase,kraken)")
-        agg._chainlink_gap_bp = lambda median: 8.0
+        agg._chainlink_gaps_bp = lambda prices: dict.fromkeys(prices, 8.0)
         price, source, details = agg.get_aggregated_spot()
         assert abs(price - 80_064.0) < 1e-6 and source == "ws_median(binance,coinbase,kraken)+gmx"
-        assert details["source_timestamp_ms"] == now - 200 and details["ws_median_price"] == 80_000.0
+        assert details["source_timestamp_ms"] == now - 200 and details["raw_prices"]["kraken"] == 80_000.0
+        agg._chainlink_gaps_bp = lambda prices: {"binance": 8.0, "coinbase": 8.0}  # too few levelled: none used
+        assert agg.get_aggregated_spot()[:2] == (80_000.0, "ws_median(binance,coinbase,kraken)")
