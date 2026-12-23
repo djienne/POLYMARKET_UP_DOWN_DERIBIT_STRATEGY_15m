@@ -242,6 +242,34 @@ def test_untradable_bot_host_only_matches_same_scope(tmp_path):
     assert av.untradable_at(_dt(2), ledger_path=path, include_scopes=av.ALL_SCOPES)[0]
 
 
+def test_untradable_scans_once_per_tick_and_reparses_only_a_changed_ledger(tmp_path, monkeypatch):
+    def iv(reason):
+        return av.AvailabilityInterval(
+            scope=av.SCOPE_PLATFORM, market_id="", start_ts=_dt(0), end_ts=_dt(5),
+            status="closed", reason_code=reason, evidence=av.EVIDENCE_ORDER_POST,
+            confidence=av.CONFIDENCE_CONFIRMED, source_bot="15m",
+        )
+
+    calls = {"scan": 0, "load": 0}
+    scope_applies, load_intervals = av._scope_applies, av.load_intervals
+    monkeypatch.setattr(av, "_scope_applies", lambda *a: (calls.__setitem__("scan", calls["scan"] + 1), scope_applies(*a))[1])
+    monkeypatch.setattr(av, "load_intervals", lambda p: (calls.__setitem__("load", calls["load"] + 1), load_intervals(p))[1])
+    clock = [100.0]
+    monkeypatch.setattr(av.time, "monotonic", lambda: clock[0])
+    path = _ledger(tmp_path, [iv("425")])
+
+    for _ in range(1296):
+        clock[0] += 0.01  # the cache TTL lapses many times
+        assert av.untradable_at(_dt(2), market_id="m1", ledger_path=path)[1] == "425"
+    assert calls == {"scan": 1, "load": 1}
+
+    assert not av.untradable_at(_dt(9), market_id="m1", ledger_path=path)[0]  # another tick is a new question
+    # Another process replaces the ledger: seen after the TTL, even for the same question.
+    path.write_text(path.read_text(encoding="utf-8").replace("425", "maintenance"), encoding="utf-8")
+    clock[0] += 2.0
+    assert av.untradable_at(_dt(2), market_id="m1", ledger_path=path)[1] == "maintenance"
+
+
 def test_untradable_fail_open_on_missing_ledger(tmp_path):
     assert av.untradable_at(_dt(2), ledger_path=tmp_path / "nope.csv") == (False, None, None)
 

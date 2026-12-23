@@ -697,7 +697,8 @@ def load_intervals(path: PathArg) -> list[AvailabilityInterval]:
 # Share ledger reads across grid instances for one TTL. The canonical config
 # enables the gate; its interval verdict is still evaluated against current time.
 READ_CACHE_TTL_SECONDS = 1.0
-_ledger_cache: dict[str, tuple[float, list]] = {}
+_ledger_cache: dict[str, tuple[float, Optional[tuple], list]] = {}
+_last_verdict: tuple = (None, None, None)  # (intervals, question, answer) of untradable_at
 
 
 def load_intervals_cached(path: PathArg, *, ttl: float = READ_CACHE_TTL_SECONDS) -> list[AvailabilityInterval]:
@@ -708,9 +709,19 @@ def load_intervals_cached(path: PathArg, *, ttl: float = READ_CACHE_TTL_SECONDS)
     mono = time.monotonic()
     cached = _ledger_cache.get(key)
     if cached is not None and (mono - cached[0]) < ttl:
-        return cached[1]
-    intervals = load_intervals(p)
-    _ledger_cache[key] = (mono, intervals)
+        return cached[2]
+    # Reparse only a changed file: 19k rows took the CPU-capped grid 0.75 s, out of
+    # the 2 s its entry inputs may age. An empty result (failed read) is retried.
+    try:
+        st = p.stat()
+        stamp = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        stamp = None
+    if cached is not None and cached[2] and stamp is not None and cached[1] == stamp:
+        intervals = cached[2]
+    else:
+        intervals = load_intervals(p)
+    _ledger_cache[key] = (mono, stamp, intervals)
     return intervals
 
 
@@ -786,14 +797,24 @@ def untradable_at(
         ivs = list(intervals) if intervals is not None else load_intervals_cached(ledger_path)
     except Exception:  # noqa: BLE001 - fail open on any read/parse error
         return (False, None, None)
+    # All 1296 grid instances ask this once per tick, and one scan costs ~10 ms there:
+    # answering each separately expired the tick's inputs after about 20 instances.
+    global _last_verdict
+    question = (ts, market_id, rank_min, include_scopes)
+    last = _last_verdict
+    if last[0] is ivs and last[1] == question:
+        return last[2]
+    verdict = (False, None, None)
     for iv in ivs:
         if _conf_rank(iv.confidence) < rank_min:
             continue
         if not _scope_applies(iv, market_id, include_scopes):
             continue
         if iv.covers(ts):
-            return (True, iv.reason_code or "untradable", iv)
-    return (False, None, None)
+            verdict = (True, iv.reason_code or "untradable", iv)
+            break
+    _last_verdict = (ivs, question, verdict)
+    return verdict
 
 
 # ── Backfill from existing evidence sources ───────────────────────────────────────

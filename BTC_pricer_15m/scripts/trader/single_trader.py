@@ -174,8 +174,11 @@ def live_entry_spot_not_chainlink(config, tick) -> bool:
     running through feed outages but must not move real money. A missing tick counts
     as not Chainlink.
     """
+    source = str(getattr(tick, "spot_source", "") or "")
+    if getattr(config, "accept_gmx_spot_for_entry", False) and source.startswith("ws_median(") and source.endswith("+gmx"):
+        return False
     return (bool(getattr(config, "require_chainlink_spot_for_entry", True))
-            and getattr(tick, "spot_source", "") != "polymarket_rtds")
+            and source != "polymarket_rtds")
 
 
 class ProceedsUnverifiedError(Exception):

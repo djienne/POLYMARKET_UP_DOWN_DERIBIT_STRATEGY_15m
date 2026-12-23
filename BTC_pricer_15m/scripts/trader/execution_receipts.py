@@ -1,6 +1,7 @@
 """Actual V2 execution amounts from mined OrderFilled receipt logs.
 
-ABI: Polymarket/ctf-exchange-v2, src/exchange/mixins/Events.sol.
+ABI: Polymarket/ctf-exchange-v2, src/exchange/mixins/Events.sol. Exchange V3
+(Protocol V2 markets) emits the same event, checked on Polygon 2026-12-23.
 V2 charges fees in collateral on both sides: buys pay gross+fee while sells
 receive gross-fee. This reader never estimates fees from a market schedule.
 """
@@ -17,6 +18,7 @@ from eth_utils import keccak
 V2_EXCHANGES = frozenset({
     "0xe111180000d2663c0091e4f400237545b87b996b",
     "0xe2222d279d744050d28e00520010520000310f59",
+    "0xe3333700ca9d93003f00f0f71f8515005f6c00aa",  # Exchange V3
 })
 ORDER_FILLED_TOPIC = "0x" + keccak(text="OrderFilled(bytes32,address,address,uint8,uint256,uint256,uint256,uint256,bytes32,bytes32)").hex()
 _SCALE = Decimal(1_000_000)

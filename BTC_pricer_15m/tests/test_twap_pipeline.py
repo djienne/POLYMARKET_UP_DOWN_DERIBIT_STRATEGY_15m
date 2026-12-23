@@ -323,6 +323,11 @@ def test_tick_spot_source_is_the_one_that_priced_the_probability(tmp_path, monke
     assert live_entry_spot_not_chainlink(cfg, tick)
     assert not live_entry_spot_not_chainlink(cfg, SimpleNamespace(spot_source="polymarket_rtds"))
     assert not live_entry_spot_not_chainlink(SimpleNamespace(require_chainlink_spot_for_entry=False), tick)
+    # The opt-in accepts only the GMX-levelled median, never the bare fallback.
+    cfg.accept_gmx_spot_for_entry = True
+    assert live_entry_spot_not_chainlink(cfg, tick)
+    assert live_entry_spot_not_chainlink(cfg, None)
+    assert not live_entry_spot_not_chainlink(cfg, SimpleNamespace(spot_source="ws_median(binance,coinbase,kraken)+gmx"))
 
 
 def test_twap_threshold_is_the_exact_twap_at_window_start_with_no_fallback(monkeypatch):

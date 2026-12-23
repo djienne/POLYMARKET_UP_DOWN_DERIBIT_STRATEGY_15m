@@ -473,6 +473,10 @@ class TraderConfig:
     # settlement source); fallback spots keep paper running. No YAML key on purpose:
     # older images reject unknown live keys.
     require_chainlink_spot_for_entry: bool = True
+    # The free replacement: exchange median levelled to GMX's copy of Chainlink. Its
+    # error was median 0.27 bp, max 1.44 bp over 97 windows (2026-12-22). The user
+    # decides when live may use it.
+    accept_gmx_spot_for_entry: bool = False
     tp_fill_balance_recheck_seconds: float = 2.0
     # Entry order is GTC + IOC-like: poll for fill up to this many seconds
     # then cancel any unfilled residual. Replaces the prior FOK semantics,

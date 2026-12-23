@@ -26,6 +26,14 @@ socket.getaddrinfo = _getaddrinfo_without_production_redis
 
 
 @pytest.fixture(autouse=True)
+def _fixture_tokens_are_protocol_v1(monkeypatch):
+    """The live executor asks Polymarket for each token's version; fixtures have none."""
+    from scripts.trader.executor_live import LiveExecutor
+
+    monkeypatch.setattr(LiveExecutor, "_is_protocol_v2", lambda self, token_id: False)
+
+
+@pytest.fixture(autouse=True)
 def _offline_clob_reads_probe(monkeypatch):
     """Keep the entry gates hermetic: no network probes and no reads of the
     PRODUCTION health flag from tests (try_entry consults all of these, so

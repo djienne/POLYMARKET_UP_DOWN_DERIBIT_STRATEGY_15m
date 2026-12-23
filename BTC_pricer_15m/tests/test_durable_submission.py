@@ -21,6 +21,8 @@ from scripts.trader.state import StateManager
 from tests.conftest import make_tick
 from tests.test_live_trader_safety import _trader, _LiveExec
 
+_REAL_IS_PROTOCOL_V2 = LiveExecutor._is_protocol_v2  # conftest stubs the network lookup
+
 # Public fixture key; never a user wallet. The transport below cannot send HTTP.
 FIXTURE_KEY = "0x" + "01" * 32
 
@@ -361,3 +363,55 @@ def test_held_entry_permit_retries_an_explicit_rejection(tmp_path, monkeypatch):
     monkeypatch.setattr(venue, "post_order", explicit_rejection)
     trader.execute_entry(opportunity)
     assert len(venue.posts) == 6
+
+
+@pytest.mark.parametrize("version", ["v2", "v1"])
+def test_order_is_signed_for_the_exchange_of_its_protocol_version(monkeypatch, version):
+    """Protocol V2 markets (since 2026-12-01) refuse Exchange V2 signatures as invalid."""
+    from eth_account import Account
+    from eth_account.messages import encode_typed_data
+    from py_clob_client_v2 import ClobClient
+
+    monkeypatch.setattr(LiveExecutor, "_is_protocol_v2", _REAL_IS_PROTOCOL_V2)
+    client = ClobClient("https://clob.polymarket.com", key=FIXTURE_KEY, chain_id=137, signature_type=1, funder="0x" + "33" * 20)
+    balance_params = []
+
+    def get(url, headers=None, params=None):
+        if "/clob-markets/" in url:
+            return {"t": [{"t": "123", "o": "Up"}], "mts": 0.01, "v": version}
+        if url.endswith("/version"):
+            return {"version": 2}
+        balance_params.append(params)
+        return {"balance": "7000000"}
+
+    monkeypatch.setattr(client, "_get", get)
+    monkeypatch.setattr(client, "_l2_headers", lambda *a, **k: {})
+    monkeypatch.setattr("requests.get", lambda url, timeout: type("R", (), {
+        "raise_for_status": lambda self: None, "json": lambda self: {"condition_id": "0xabc"}})())
+    executor = LiveExecutor(private_key=FIXTURE_KEY)
+    executor._client, executor._initialized = client, True
+
+    options = executor._order_options("123")
+    signed = client.create_order(OrderArgs(token_id="123", price=0.55, size=10, side=Side.BUY), options=options)
+    exchange, domain_version = {
+        "v2": ("0xe3333700cA9d93003F00f0F71f8515005F6c00Aa", "3"),
+        "v1": ("0xE111180000d2663C0091e4f400237545B87B996B", "2"),
+    }[version]
+    typed = ExchangeOrderBuilderV2(exchange, 137, client.signer, domain_version=domain_version).build_order_typed_data(signed)
+    assert typed["domain"] == {"name": "Polymarket CTF Exchange", "version": domain_version, "chainId": 137, "verifyingContract": exchange}
+    assert Account.recover_message(encode_typed_data(full_message=typed), signature=signed.signature) == client.signer.address()
+    assert executor._signed_order_id(signed, options) == ExchangeOrderBuilderV2(
+        exchange, 137, client.signer, domain_version=domain_version).build_order_hash(typed)
+    assert executor.get_position("123", strict=True) == 7.0
+    assert balance_params[-1]["asset_type"] == ("CONDITIONAL-V2" if version == "v2" else "CONDITIONAL")
+
+
+def test_unknown_protocol_version_stops_the_order(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr("requests.get", lambda url, timeout: SimpleNamespace(
+        raise_for_status=lambda: None, json=lambda: {"condition_id": "0xabc"}))
+    executor = LiveExecutor(private_key=FIXTURE_KEY)
+    executor._client = SimpleNamespace(get_clob_market_info=lambda condition_id: {"v": "v3"})
+    with pytest.raises(RuntimeError, match="v3"):
+        _REAL_IS_PROTOCOL_V2(executor, "123")

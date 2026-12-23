@@ -123,7 +123,9 @@ class LiveExecutor(Executor):
         chain_id = signer.get_chain_id()
         contracts = get_contract_config(chain_id)
         version_two = hasattr(signed_order, "timestamp")
-        if version_two:
+        if getattr(options, "version", None) == 3:
+            builder = ExchangeOrderBuilderV2(contracts.exchange_v3, chain_id, signer, domain_version="3")
+        elif version_two:
             address = contracts.neg_risk_exchange_v2 if options.neg_risk else contracts.exchange_v2
             builder = ExchangeOrderBuilderV2(address, chain_id, signer)
         else:
@@ -181,7 +183,7 @@ class LiveExecutor(Executor):
         except ImportError:
             raise ImportError(
                 "py-clob-client-v2 is required for live trading. "
-                "Install with: pip install py-clob-client-v2==1.0.0"
+                "Install with: pip install py-clob-client-v2==1.2.3"
             )
         self._client = ctx.client
         self._funder = ctx.funder or self._funder
@@ -231,11 +233,31 @@ class LiveExecutor(Executor):
             log.debug("get_tick_size failed for token %s; using 0.01: %s", token_id, exc)
         return "0.01"
 
+    def _is_protocol_v2(self, token_id: str) -> bool:
+        """True for Polymarket Protocol V2 outcomes (new crypto markets since 2026-12-01).
+
+        They trade on Exchange V3 and keep balances under their own asset type. An
+        unknown market raises: an order signed for the wrong exchange is refused.
+        """
+        cache = self.__dict__.setdefault("_protocol_v2_tokens", {})
+        if token_id not in cache:
+            import requests
+
+            resp = requests.get(f"https://clob.polymarket.com/markets-by-token/{token_id}", timeout=5)
+            resp.raise_for_status()
+            version = self._client.get_clob_market_info(resp.json()["condition_id"]).get("v")
+            if version not in ("v1", "v2"):
+                raise RuntimeError(f"unsupported Polymarket protocol version {version!r}")
+            cache[token_id] = version == "v2"
+        return cache[token_id]
+
     def _order_options(self, token_id: str):
         """Build V2 order options with market tick/neg-risk metadata."""
         from py_clob_client_v2 import PartialCreateOrderOptions
 
         tick_size = self._resolve_tick_size(token_id)
+        if self._is_protocol_v2(token_id):
+            return PartialCreateOrderOptions(tick_size=tick_size, neg_risk=False, version=3)
         neg_risk = None
         try:
             neg_risk = self._client.get_neg_risk(token_id)
@@ -1837,7 +1859,8 @@ class LiveExecutor(Executor):
             self._ensure_client()
             from py_clob_client_v2 import AssetType, BalanceAllowanceParams
 
-            params = BalanceAllowanceParams(asset_type=AssetType.CONDITIONAL, token_id=token_id)
+            asset_type = "CONDITIONAL-V2" if self._is_protocol_v2(token_id) else AssetType.CONDITIONAL
+            params = BalanceAllowanceParams(asset_type=asset_type, token_id=token_id)
             result = self._client.get_balance_allowance(params)
             if result and "balance" in result:
                 # Balance is in raw units, divide by 1e6 for shares

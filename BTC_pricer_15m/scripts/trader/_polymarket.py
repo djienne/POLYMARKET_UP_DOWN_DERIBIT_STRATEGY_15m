@@ -29,7 +29,7 @@ def _load_clob_client_class(*, allow_legacy: bool):
         if not allow_legacy:
             raise ImportError(
                 "py-clob-client-v2 is required for live trading. "
-                "Install with: pip install py-clob-client-v2==1.0.0"
+                "Install with: pip install py-clob-client-v2==1.2.3"
             )
     try:
         from py_clob_client.client import ClobClient

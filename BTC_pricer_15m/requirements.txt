@@ -12,6 +12,6 @@ pytest-asyncio
 QuantLib  # Optional: for improved numerical precision in option pricing
 python-dotenv
 python-dateutil
-py-clob-client-v2==1.0.0
+py-clob-client-v2==1.2.3
 web3
 redis

@@ -34,6 +34,13 @@ def test_v2_exact_amounts_and_fees_are_collateral(side, cash):
     assert result.net_cashflow == Decimal(cash)
 
 
+def test_exchange_v3_fills_are_counted():
+    raw = receipt("SELL")
+    raw["logs"][0]["address"] = "0xe3333700cA9d93003F00f0F71f8515005F6c00Aa"
+    result = parse_execution_receipts([raw], order_hash=ORDER, token_id="123", side="SELL", owner_address=OWNER, expected_shares=100)
+    assert result.net_cashflow == Decimal("48.25")
+
+
 @pytest.mark.parametrize("mutation", ["failed", "unmined", "wrong_exchange", "wrong_order", "wrong_owner", "wrong_token", "wrong_side", "removed", "truncated"])
 def test_invalid_or_unrelated_receipts_cannot_supply_accounting(mutation):
     raw = receipt()
