@@ -65,8 +65,8 @@ def official(markets):
                     body = r.read()
                     return json.loads(gzip.decompress(body) if r.headers.get("Content-Encoding") == "gzip" else body)
             except OSError:
+                if attempt == 3: raise  # no targets means no markets, which would look like "no trades"
                 time.sleep(1 + attempt)
-        return []
     with ThreadPoolExecutor(4) as pool:
         events = [e for batch in pool.map(get, [markets[i:i + 50] for i in range(0, len(markets), 50)]) for e in batch]
     out = {}

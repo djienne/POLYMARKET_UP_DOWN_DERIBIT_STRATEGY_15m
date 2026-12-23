@@ -126,6 +126,9 @@ def test_why_missed_names_the_stale_input(tmp_path):
         w.writerows([[market, 839, 0, "stale_probability_spot"]] * 3 + [[market, 5, 0, "other"]])
     line, = why_missed.table({1797989400: 0.85}, why_missed.paper(tmp_path, 839, 0), why_missed.live(tmp_path, 0))
     assert line == (1797989400, "ENTERED 0.85", "stale_probability_spot x3", "no signal: paper did not enter")
+    old = tmp_path / "archives" / "paper_old"; old.mkdir(parents=True)
+    (old / "trades.csv").write_text(f"instance_id,event,market_id,entry_price\n839,ENTRY,{market},0.8\n")
+    assert why_missed.paper(tmp_path, 839, 0)[0] == {1797989400: 0.8}
 
 
 @pytest.mark.parametrize("newest_prob,posts", [(0.99, 1), (0.56, 0)])

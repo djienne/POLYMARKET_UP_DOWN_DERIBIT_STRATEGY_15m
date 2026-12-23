@@ -34,10 +34,14 @@ def start_of(market_id):
 def paper(results, mirror, since):
     """({market: entry price}, {market: Counter of refusal reasons}) of the paper instance live copies."""
     entered, reasons = {}, defaultdict(Counter)
-    for r in rows(results / "trades.csv") if (results / "trades.csv").exists() else ():
-        if r["instance_id"] == str(mirror) and r["event"] == "ENTRY" and start_of(r["market_id"]) >= since:
-            entered[start_of(r["market_id"])] = float(r["entry_price"])
-    for path in sorted(results.glob("15m_grid_entry_eval.current*.csv*")):
+    def logs(name):  # a new experiment moves the old paper files to results/archives
+        return sorted([*results.glob(name), *results.glob("archives/paper_*/" + name)])
+    for path in logs("trades.csv"):
+        if path.stat().st_mtime < since: continue
+        for r in rows(path):
+            if r["instance_id"] == str(mirror) and r["event"] == "ENTRY" and start_of(r["market_id"]) >= since:
+                entered[start_of(r["market_id"])] = float(r["entry_price"])
+    for path in logs("15m_grid_entry_eval.current*.csv*"):
         if path.name.endswith(".part") or path.stat().st_mtime < since: continue
         for r in rows(path):
             if r["instance_id"] == str(mirror) and r["entered"] == "0" and start_of(r["market_id"]) >= since:
