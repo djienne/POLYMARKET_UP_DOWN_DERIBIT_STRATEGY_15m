@@ -40,9 +40,6 @@ def fetch_binance_spot_price(symbol: str = "BTCUSDT") -> float:
 def fetch_spot_with_fallback(deribit_spot: float, symbol: str = "BTCUSDT") -> Tuple[float, str]:
     """Fetch spot price from Binance with Deribit fallback.
 
-    This function centralizes the spot price fetching logic that was previously
-    duplicated across cli.py, cli_terminal.py, cli_probability.py, and cli_intraday.py.
-
     Args:
         deribit_spot: Spot price from Deribit API (used as fallback).
         symbol: Binance trading pair symbol (default: BTCUSDT).

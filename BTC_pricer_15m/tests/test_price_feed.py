@@ -1,22 +1,16 @@
 """Tests for Chainlink price feed and price sanity checks."""
 
 import json
-import os
 import time
 import pytest
-from datetime import datetime, timezone, timedelta
-from unittest.mock import patch, MagicMock
+from datetime import datetime, timezone
 
 from scripts.polymarket_btc_15m import (
     _is_sane_btc_price,
     get_binance_price_at,
     get_chainlink_price_at,
 )
-from scripts.trader.chainlink_feed import (
-    CHAINLINK_SUBSCRIPTION,
-    ChainlinkPriceFeed,
-    _is_sane_price,
-)
+from scripts.trader.chainlink_feed import CHAINLINK_SUBSCRIPTION, ChainlinkPriceFeed
 
 
 def spot_frame(points=None, channel="price.crypto", **payload):
@@ -169,15 +163,6 @@ class TestChainlinkFeedProcessMessage:
             assert feed._process_message(json.dumps(frame))
         assert feed.buffer_size == 0 and feed.get_latest_twap() is None
 
-    def test_latest_price_info_marks_stale_source(self):
-        feed = ChainlinkPriceFeed()
-        old_ms = int((time.time() - 11) * 1000)
-        feed._buffer_point(old_ms, 71500.0)
-        info = feed.get_latest_price_info()
-        assert info is not None
-        assert info["source_age_seconds"] >= 10
-        assert feed.get_latest_price_if_fresh(max_age_seconds=10) is None
-
     def test_both_formats_combined(self):
         """Initial snapshot (data[]) then live update (direct payload)."""
         feed = ChainlinkPriceFeed()
@@ -303,44 +288,3 @@ class TestChainlinkFeedHealth:
     # Note: is_stale property was removed in favor of an active watchdog
     # (_unhealthy_watchdog) that tears down the socket when prices stop
     # flowing despite a live connection. See tests/test_chainlink_watchdog.py.
-
-
-@pytest.mark.slow
-@pytest.mark.skipif(not os.environ.get("CHAINLINK_API_KEY"), reason="this feed needs a paid Chainlink key")
-class TestChainlinkFeedLive:
-    """Integration tests requiring live network. Run with: pytest -m slow"""
-
-    def test_connect_and_receive(self):
-        """Connect to real WebSocket, verify we get valid BTC prices."""
-        feed = ChainlinkPriceFeed()
-        feed.start()
-        try:
-            # Wait for data
-            for _ in range(20):
-                time.sleep(0.5)
-                if feed.buffer_size > 0:
-                    break
-            assert feed.buffer_size > 0, "No data received from WebSocket"
-            price = feed.get_latest_price()
-            assert _is_sane_price(price), f"Insane price: {price}"
-            assert feed.is_healthy
-        finally:
-            feed.stop()
-
-    def test_price_matches_binance(self):
-        """Chainlink and Binance should agree within 0.5%."""
-        from scripts.polymarket_btc_15m import _get_binance_rest_current_btc_price
-        feed = ChainlinkPriceFeed()
-        feed.start()
-        try:
-            for _ in range(20):
-                time.sleep(0.5)
-                if feed.buffer_size > 0:
-                    break
-            chainlink = feed.get_latest_price()
-            binance = _get_binance_rest_current_btc_price()
-            assert chainlink and binance
-            diff_pct = abs(chainlink - binance) / binance * 100
-            assert diff_pct < 0.5, f"Divergence: {diff_pct:.2f}% (CL={chainlink}, BN={binance})"
-        finally:
-            feed.stop()

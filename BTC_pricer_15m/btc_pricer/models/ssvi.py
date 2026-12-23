@@ -379,28 +379,6 @@ class SSVIFitter:
         ]
         return guesses[:max(self.n_starts, 1)]
 
-    def _compute_model_iv(
-        self,
-        params: np.ndarray,
-        log_moneyness: np.ndarray,
-        ttm: float
-    ) -> np.ndarray:
-        """Compute model implied volatility from parameters.
-
-        Args:
-            params: Array [theta, rho, phi].
-            log_moneyness: Array of log-moneyness values.
-            ttm: Time to maturity.
-
-        Returns:
-            Array of model implied volatilities.
-        """
-        theta, rho, phi = params
-        term = phi * log_moneyness + rho
-        sqrt_term = np.sqrt(np.maximum(term ** 2 + 1 - rho ** 2, 1e-10))
-        model_var = 0.5 * theta * (1 + rho * phi * log_moneyness + sqrt_term)
-        return np.sqrt(np.maximum(model_var / ttm, 1e-10))
-
     def _create_objective(
         self,
         log_moneyness: np.ndarray,

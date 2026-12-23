@@ -9,7 +9,6 @@ reduction). The rewrite seeds once per 256-path block and drives real
 import math
 
 import numpy as np
-import pytest
 
 from btc_pricer.models.ssvi import SSVIParams
 from btc_pricer.models.heston import HestonParams
@@ -92,22 +91,6 @@ class TestAntithetic:
 
 class TestHestonKernel:
     HESTON = HestonParams(v0=0.20, kappa=2.0, theta=0.20, xi=1.0, rho=-0.5, ttm=TTM_15M)
-
-    def test_deterministic_and_paired(self):
-        calc = _calc(21)
-        final = calc.simulate_heston_paths_compact(self.HESTON, SPOT, 10_000, 15, antithetic=True)
-        assert len(final) == 10_000
-        half = len(final) // 2
-        r_a = np.log(final[:half] / SPOT)
-        r_b = np.log(final[half:] / SPOT)
-        assert np.corrcoef(r_a, r_b)[0, 1] < -0.9
-
-    def test_heston_mean_is_martingale(self):
-        calc = _calc(22)
-        final = calc.simulate_heston_paths_compact(self.HESTON, SPOT, 200_000, 15, antithetic=True)
-        # E[S_T] = S_0 for the driftless log-Euler scheme, within MC noise.
-        assert final.mean() == pytest.approx(SPOT, rel=2e-3)
-
 
 class TestNumpyFallbackParity:
     """The no-numba fallback must implement the same estimator."""

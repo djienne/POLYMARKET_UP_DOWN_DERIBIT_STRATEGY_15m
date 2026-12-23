@@ -254,7 +254,6 @@ class SharedDataFeed:
         # Calc is the sole owner of the on-chain feed; consumers read calc's
         # captured barrier (and its source) out of the calibration event
         # payload via HybridCalibrationBroker.latest_barrier_for_market().
-        # See plan: tingly-foraging-pebble.md.
 
         # Market state
         self._current_market = None   # dict from extract_market_data
@@ -740,7 +739,7 @@ class SharedDataFeed:
         is_expired = remaining_secs <= 0
 
         # Fetch spot price for display / trade context. Do not hard-depend on
-        # Binance here — on some VPS regions Binance is unavailable.
+        # Binance here.
         spot, spot_source = self._resolve_current_spot()
 
         # Capture barrier from calc via the calibration broker. Calc is the
@@ -749,22 +748,12 @@ class SharedDataFeed:
         # independent Binance-only sanity check before treating the barrier
         # as confirmed for entries.
         #
-        # Source semantics (drives `barrier_confirmed = source in
-        # ("chainlink", "polymarket")`):
-        #   - "polymarket" — calc captured Polymarket's openPrice (PTB).
-        #                    Primary source post-091be1b; matches what
-        #                    Polymarket displays as the "Price to Beat".
-        #                    Sanity check applies → entries OK.
-        #   - "chainlink"  — calc captured a Chainlink point at-or-after
-        #                    window-start as fallback when Polymarket was
-        #                    unavailable. Sanity check applies → entries
-        #                    OK.
-        #   - "binance"    — calc fell back to Binance kline → entries blocked
-        #   - "spot_fallback" — calc's last-resort spot → entries blocked
-        #   - "binance_local" — calc has not yet emitted; tentative Binance
-        #                    kline so calibration/spot UI still populate.
-        #                    Entries blocked until calc's first event lands.
-        #   - "binance_sanity_failed" — calc said chainlink/polymarket but
+        # Source semantics (`barrier_confirmed` needs the first or the two older names):
+        #   - "chainlink_twap" — official 60 s average at window-start ("Price to Beat");
+        #                    the sanity check applies, then entries are allowed.
+        #   - "binance", "spot_fallback", "binance_local" — stand-ins for display
+        #                    only, entries blocked.
+        #   - "binance_sanity_failed" — calc has a price but
         #                    the local Binance check disagrees by more than
         #                    tolerance. Entries blocked.
         if start_utc and now >= start_utc:

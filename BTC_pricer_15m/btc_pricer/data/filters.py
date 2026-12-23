@@ -160,24 +160,6 @@ class DataFilter:
             return filtered, stats
         return filtered, None
 
-    def select_otm_options(
-        self,
-        options: List[FilteredOption]
-    ) -> List[FilteredOption]:
-        """Select only out-of-the-money options.
-
-        For RND extraction, we use:
-        - Puts for K < Forward
-        - Calls for K > Forward
-
-        Args:
-            options: List of filtered options.
-
-        Returns:
-            List of OTM options only.
-        """
-        return [opt for opt in options if opt.is_otm]
-
     def build_otm_surface(
         self,
         options: List[FilteredOption]
@@ -224,35 +206,3 @@ class DataFilter:
                     surface.append(opts_at_strike["put"])
 
         return surface
-
-    def validate_surface_coverage(
-        self,
-        options: List[FilteredOption]
-    ) -> Tuple[bool, str]:
-        """Validate that the options cover both sides of ATM.
-
-        Args:
-            options: List of filtered options.
-
-        Returns:
-            Tuple of (is_valid, message).
-        """
-        if not options:
-            return False, "No options available"
-
-        forward = options[0].forward_price
-
-        strikes_below = [opt.strike for opt in options if opt.strike < forward]
-        strikes_above = [opt.strike for opt in options if opt.strike > forward]
-
-        if not strikes_below:
-            return False, "No strikes below forward price"
-
-        if not strikes_above:
-            return False, "No strikes above forward price"
-
-        min_points = getattr(self.config, 'min_surface_points', 5)
-        if len(options) < min_points:
-            return False, f"Only {len(options)} options, need at least {min_points}"
-
-        return True, "Surface coverage is adequate"

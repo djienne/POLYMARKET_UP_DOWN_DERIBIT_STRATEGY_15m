@@ -1,5 +1,6 @@
 import asyncio
 import socket
+import time
 from datetime import datetime, timezone
 
 import pytest
@@ -23,6 +24,13 @@ def _getaddrinfo_without_production_redis(host, *args, **kwargs):
 
 # Set at import, not in a fixture: background threads can outlive a test and reconnect.
 socket.getaddrinfo = _getaddrinfo_without_production_redis
+
+
+@pytest.fixture(autouse=True)
+def _short_sleeps(monkeypatch):
+    """Retry and polling pauses are real in the bot; here they would be most of the run time."""
+    sleep = time.sleep
+    monkeypatch.setattr(time, "sleep", lambda seconds: sleep(min(seconds, 0.01)))
 
 
 @pytest.fixture(autouse=True)

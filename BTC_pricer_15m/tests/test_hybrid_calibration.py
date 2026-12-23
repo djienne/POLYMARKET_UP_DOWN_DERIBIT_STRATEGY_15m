@@ -296,8 +296,8 @@ def test_latest_for_market_respects_ttl(tmp_path: Path) -> None:
     # With generous TTL: still returned.
     assert broker.latest_for_market("btc-updown-15m-ttl", max_age_s=60.0) is event
     # Sleep past a tiny TTL: None.
-    _t.sleep(0.1)
-    assert broker.latest_for_market("btc-updown-15m-ttl", max_age_s=0.05) is None
+    _t.sleep(0.01)
+    assert broker.latest_for_market("btc-updown-15m-ttl", max_age_s=0.005) is None
 
 
 def test_latest_for_market_unknown_returns_none_with_ttl(tmp_path: Path) -> None:

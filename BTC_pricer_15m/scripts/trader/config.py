@@ -518,15 +518,12 @@ class TraderConfig:
     delayed_order_timeout_seconds: int = 10
     pending_entry_max_age_seconds: int = 120
 
-    # Hybrid calibration: accept both VPS-local and remotely offloaded
-    # calibrations through a single broker on the VPS.
+    # Hybrid calibration: accept both the calc service's results and a local worker's
+    # through a single broker.
     hybrid_calibration_enabled: bool = True
     hybrid_remote_inbox_enabled: bool = True
     hybrid_local_worker_enabled: bool = True
-    # Default 10-20s leaves enough CPU headroom on a 2-vCPU VPS while still
-    # producing ~3 backup calibrations/minute. Offload typically delivers
-    # faster, so most worker events get superseded; override to 0.0/0.0 in
-    # config.yaml live: if you want maximum redundancy.
+    # Pause between two calibrations of that local worker.
     hybrid_local_worker_delay_min_seconds: float = 10.0
     hybrid_local_worker_delay_max_seconds: float = 20.0
     # Per-consumer inbox directory (relative to project root). When the shared

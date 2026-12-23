@@ -4,7 +4,6 @@ import logging
 import re
 import time
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 import requests
 
@@ -203,18 +202,6 @@ class DeribitClient:
 
         return currency, expiry_str, strike, option_type
 
-    @staticmethod
-    def parse_expiry_string(expiry_str: str) -> datetime:
-        """Parse expiry string to datetime.
-
-        Args:
-            expiry_str: Expiry string (e.g., "27DEC24").
-
-        Returns:
-            Datetime object for the expiry.
-        """
-        return datetime.strptime(expiry_str, "%d%b%y")
-
     def fetch_all_options(self, currency: str = "BTC") -> Dict[str, List[OptionData]]:
         """Fetch all options data grouped by expiry.
 
@@ -315,14 +302,3 @@ class DeribitClient:
             options_by_expiry[expiry].sort(key=lambda x: x.strike)
 
         return options_by_expiry
-
-    def fetch_option_details(self, instrument_name: str) -> dict:
-        """Fetch detailed data for a specific option including greeks.
-
-        Args:
-            instrument_name: Instrument name.
-
-        Returns:
-            Detailed option data from order book endpoint.
-        """
-        return self.get_order_book(instrument_name, depth=1)

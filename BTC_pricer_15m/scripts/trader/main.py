@@ -27,8 +27,7 @@ from collections import deque
 from dataclasses import replace
 
 # State / trades / equity files should be world-readable so other processes
-# (like scp-as-ubuntu for VPS→local sync) can read them even when the
-# container runs as root. tempfile.mkstemp defaults to 0600; umask 022 makes
+# can read them even when the container runs as root. tempfile.mkstemp defaults to 0600; umask 022 makes
 # the rename land at 0644.
 os.umask(0o022)
 from datetime import datetime, timezone
@@ -58,10 +57,6 @@ _lock_fd: int | None = None
 _lock_owner_token: str | None = None
 _lock_owner_mode: str = "trader"
 _lock_owner_kind: str = "file"
-
-
-def _inside_docker() -> bool:
-    return Path("/.dockerenv").exists()
 
 
 def _is_pid_alive(pid: int) -> bool:

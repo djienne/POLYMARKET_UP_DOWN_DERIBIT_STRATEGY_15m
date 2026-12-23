@@ -414,15 +414,6 @@ class PaperExecutor(Executor):
         """
         return self._simulated_positions.get(token_id, 0.0)
 
-    def set_position(self, token_id: str, shares: float) -> None:
-        """Set simulated position (for testing).
-
-        Args:
-            token_id: The CLOB token ID.
-            shares: Number of shares to set.
-        """
-        self._simulated_positions[token_id] = shares
-
     def get_open_orders(self) -> list:
         """Return simulated open orders.
 

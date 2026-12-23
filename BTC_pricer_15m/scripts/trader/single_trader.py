@@ -4155,10 +4155,6 @@ class SingleTrader:
         )
 
     @staticmethod
-    def _spot_side(spot_price: float, reference_price: float, buffer_usd: float) -> str:
-        return RiskEngine.spot_side(spot_price, reference_price, buffer_usd)
-
-    @staticmethod
     def _price_tick_down(price: float, tick: str = "0.01") -> float:
         """Quantize a buy cap down to the venue penny tick explicitly."""
         return float(Decimal(str(price)).quantize(Decimal(tick), rounding=ROUND_DOWN))
@@ -4449,8 +4445,7 @@ class SingleTrader:
             # FOK rejected the entire order if the book couldn't fully cover
             # at limit_price (observed live), losing trades on partial liquidity.
             # GTC + wait_for_fill_seconds takes whatever fills in the window
-            # and cancels the residual — IOC-like semantics. See plan
-            # tingly-foraging-pebble.md.
+            # and cancels the residual — IOC-like semantics.
             entry_cancel_timeout = float(
                 getattr(self.config, "entry_cancel_timeout_s", 2.0) or 2.0
             )

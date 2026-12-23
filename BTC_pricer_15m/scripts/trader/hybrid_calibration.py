@@ -263,8 +263,8 @@ class HybridCalibrationBroker:
     """Accept calibration results from multiple producers without races.
 
     Producers:
-    - local VPS worker thread (same code path as the old synchronous calibration)
-    - remote inbox files pushed from the local machine
+    - the calc service (Redis stream, or inbox files as fallback)
+    - a local worker thread (off when calc runs)
 
     The broker keeps the newest result per market and only applies results for
     the active market. Output paths (terminal_path / meta_path) are derived

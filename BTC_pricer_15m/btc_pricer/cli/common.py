@@ -1,8 +1,4 @@
-"""Common CLI utilities shared across all CLI scripts.
-
-This module centralizes utilities that were previously duplicated across
-cli.py, cli_terminal.py, cli_probability.py, and cli_intraday.py.
-"""
+"""Common CLI utilities shared across all CLI scripts."""
 
 import argparse
 import hashlib
@@ -86,9 +82,6 @@ def load_config(config_path: Path, logger: logging.Logger) -> Config:
 
 def parse_expiry_date(expiry: str) -> datetime:
     """Parse expiry string (e.g., '28JAN26') to datetime for sorting.
-
-    This function was previously duplicated in cli.py, cli_terminal.py,
-    cli_probability.py, and test scripts.
 
     Args:
         expiry: Expiry string in Deribit format (DDMMMYY).

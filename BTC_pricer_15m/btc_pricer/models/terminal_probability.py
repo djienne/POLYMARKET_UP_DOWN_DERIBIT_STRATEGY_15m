@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 # Optional Numba acceleration for MC simulation
 NUMBA_AVAILABLE = False
 try:
-    from numba import njit, prange, config as numba_config
+    from numba import njit, prange
     import numba
     NUMBA_AVAILABLE = True
     # Limit parallel Numba kernels to 4 threads to match the local Docker CPU cap.
@@ -368,89 +368,6 @@ class TerminalProbabilityCalculator:
 
         return paths
 
-    def simulate_heston_paths_compact(
-        self,
-        heston_params: HestonParams,
-        spot: float,
-        n_paths: int,
-        n_steps: int,
-        antithetic: bool = False,
-    ) -> np.ndarray:
-        """Simulate Heston paths, returning only final prices.
-
-        Uses the same Euler-Maruyama discretization as simulate_heston_paths()
-        but stores only a single vector of length n_paths instead of the full
-        (n_paths, n_steps+1) matrix.
-
-        When Numba is available, delegates to a JIT-compiled kernel for
-        significant speedup.
-
-        Args:
-            heston_params: Calibrated Heston parameters.
-            spot: Current spot price.
-            n_paths: Number of paths to simulate (total, including both legs
-                     of each antithetic pair; must be even when antithetic).
-            n_steps: Number of time steps.
-            antithetic: Drive paired paths from (+Z, -Z) for true antithetic
-                        variance reduction.
-
-        Returns:
-            Array of final prices, shape (n_paths,).
-        """
-        dt = heston_params.ttm / n_steps
-        sqrt_dt = np.sqrt(dt)
-
-        # Extract parameters
-        v0 = heston_params.v0
-        kappa = heston_params.kappa
-        theta = heston_params.theta
-        xi = heston_params.xi
-        rho = heston_params.rho
-
-        # Fast path: parallel Numba JIT kernel (no pre-allocation needed)
-        if NUMBA_AVAILABLE:
-            base_seed = np.random.randint(0, 2**31)
-            return _heston_mc_numba(
-                spot, v0, kappa, theta, xi, rho,
-                dt, sqrt_dt, n_paths, n_steps,
-                base_seed, antithetic,
-            )
-
-        # Fallback: vectorized NumPy — generate randoms per-step
-        rho_comp = np.sqrt(1 - rho**2)
-        n_sim = n_paths // 2 if antithetic else n_paths
-        prices = np.full(n_sim, spot)
-        V = np.full(n_sim, v0)
-        if antithetic:
-            prices_b = np.full(n_sim, spot)
-            V_b = np.full(n_sim, v0)
-
-        for i in range(n_steps):
-            Z1 = np.random.standard_normal(n_sim)
-            Z2 = rho * Z1 + rho_comp * np.random.standard_normal(n_sim)
-
-            V_sqrt = np.sqrt(np.maximum(V, 0))
-
-            V_new = V + kappa * (theta - V) * dt + xi * V_sqrt * sqrt_dt * Z2
-            V = np.maximum(V_new, 0)
-
-            prices = prices * np.exp(
-                -0.5 * np.maximum(V, 0) * dt + V_sqrt * sqrt_dt * Z1
-            )
-
-            if antithetic:
-                # Mirror leg: both Brownians flipped, own variance path.
-                V_b_sqrt = np.sqrt(np.maximum(V_b, 0))
-                V_b_new = V_b + kappa * (theta - V_b) * dt - xi * V_b_sqrt * sqrt_dt * Z2
-                V_b = np.maximum(V_b_new, 0)
-                prices_b = prices_b * np.exp(
-                    -0.5 * np.maximum(V_b, 0) * dt - V_b_sqrt * sqrt_dt * Z1
-                )
-
-        if antithetic:
-            return np.concatenate([prices, prices_b])
-        return prices
-
     def _calculate_terminal_probability(
         self,
         final_prices: np.ndarray,
@@ -551,74 +468,6 @@ class TerminalProbabilityCalculator:
             direction=direction,
             method=method,
         )
-
-    def terminal_probability_heston(
-        self,
-        heston_params: HestonParams,
-        spot: float,
-        target_price: float,
-        direction: str = "down"
-    ) -> MCResult:
-        """Calculate terminal probability using Heston MC.
-
-        Args:
-            heston_params: Calibrated Heston parameters.
-            spot: Current spot price.
-            target_price: Target price level.
-            direction: "down" (target < spot) or "up" (target > spot).
-
-        Returns:
-            MCResult with terminal probability and confidence interval.
-        """
-        self._validate_target(spot, target_price, direction)
-
-        logger.info(
-            f"Simulating {self.n_simulations} paths "
-            f"({self.n_steps_per_day}/day)..."
-        )
-
-        def simulate_fn(n_paths, n_steps, antithetic=False):
-            return self.simulate_heston_paths_compact(
-                heston_params, spot, n_paths, n_steps, antithetic=antithetic
-            )
-
-        final_prices = self._simulate_final_prices(simulate_fn, heston_params.ttm)
-        return self._build_result(final_prices, target_price, direction, spot, heston_params.ttm, "heston")
-
-    def terminal_probability_heston_multiple(
-        self,
-        heston_params: HestonParams,
-        spot: float,
-        targets: list,
-        direction: str = "down"
-    ) -> list:
-        """Calculate terminal probabilities for multiple target prices efficiently.
-
-        Simulates paths once and evaluates all targets.
-
-        Args:
-            heston_params: Calibrated Heston parameters.
-            spot: Current spot price.
-            targets: List of target price levels.
-            direction: "down" or "up".
-
-        Returns:
-            List of MCResult objects.
-        """
-        logger.info(
-            f"Simulating {self.n_simulations} paths for {len(targets)} targets..."
-        )
-
-        def simulate_fn(n_paths, n_steps, antithetic=False):
-            return self.simulate_heston_paths_compact(
-                heston_params, spot, n_paths, n_steps, antithetic=antithetic
-            )
-
-        final_prices = self._simulate_final_prices(simulate_fn, heston_params.ttm)
-        return [
-            self._build_result(final_prices, target, direction, spot, heston_params.ttm, "heston")
-            for target in targets
-        ]
 
     def simulate_local_vol_paths_compact(
         self,
@@ -792,40 +641,3 @@ class TerminalProbabilityCalculator:
             max_step_seconds=max_step_seconds,
         )
         return self._build_result(averages, target_price, direction, spot, ssvi_params.ttm, "ssvi_twap60_mc_approx")
-
-    def terminal_probability_ssvi_multiple(
-        self,
-        ssvi_params: SSVIParams,
-        spot: float,
-        forward: float,
-        targets: list,
-        direction: str = "down"
-    ) -> list:
-        """Calculate terminal probabilities for multiple targets using SSVI Local Vol.
-
-        Simulates paths once and evaluates all targets.
-
-        Args:
-            ssvi_params: Calibrated SSVI parameters.
-            spot: Current spot price.
-            forward: Forward price.
-            targets: List of target price levels.
-            direction: "down" or "up".
-
-        Returns:
-            List of MCResult objects.
-        """
-        logger.info(
-            f"Simulating {self.n_simulations} Local Vol paths for {len(targets)} targets..."
-        )
-
-        def simulate_fn(n_paths, n_steps, antithetic=False):
-            return self.simulate_local_vol_paths_compact(
-                ssvi_params, spot, forward, n_paths, n_steps, antithetic=antithetic
-            )
-
-        final_prices = self._simulate_final_prices(simulate_fn, ssvi_params.ttm)
-        return [
-            self._build_result(final_prices, target, direction, spot, ssvi_params.ttm, "ssvi_local_vol")
-            for target in targets
-        ]

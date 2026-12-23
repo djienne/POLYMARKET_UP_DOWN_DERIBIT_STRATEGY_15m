@@ -17,8 +17,11 @@ After every code change, rebuild and run the full suite:
 
 ```powershell
 docker compose --profile local-live build
-docker compose run --rm --no-deps -v /app/results calc python -m pytest
+docker run --rm --cpus 8 --network none -e OPENBLAS_NUM_THREADS=1 -e NUMBA_NUM_THREADS=1 -v /app/results btc_pricer_15m-calc:latest sh -c "ls tests/test_*.py | xargs -P 8 -n 4 python -m pytest -q"
 ```
+
+The suite takes about 16 s (exit code 0 means all passed). Every test must earn its place: it calls the bot's code and would fail if that code broke. No
+network, no real pauses (`conftest.py` shortens `time.sleep`), no second test for the same rule.
 
 Calc pytest includes mandatory pyflakes undefined-name checks. The anonymous
 `/app/results` volume isolates tests from production history. Use isolated results/config paths for diagnostic

@@ -509,28 +509,6 @@ class RedisMirrorSignalSubscriber:
         message_id, _fields = messages[0]
         return self._decode_message_id(message_id)
 
-    def read_after(
-        self,
-        last_id: str,
-        *,
-        block_ms: Optional[int] = None,
-        count: Optional[int] = None,
-    ) -> list[tuple[str, Optional[MirrorTradeSignal]]]:
-        kwargs: dict[str, int] = {"count": count or self.count}
-        if block_ms is not None:
-            kwargs["block"] = block_ms
-        response = self._client.xread({self.stream: last_id}, **kwargs)
-        out: list[tuple[str, Optional[MirrorTradeSignal]]] = []
-        for _stream_name, messages in response:
-            for message_id, fields in messages:
-                decoded_id = self._decode_message_id(message_id)
-                try:
-                    out.append((decoded_id, self._decode_payload(fields)))
-                except Exception as exc:  # noqa: BLE001
-                    log.warning("dropping unreadable mirror signal %s: %s", decoded_id, exc)
-                    out.append((decoded_id, None))
-        return out
-
     def ack_signal(
         self,
         signal: MirrorTradeSignal,

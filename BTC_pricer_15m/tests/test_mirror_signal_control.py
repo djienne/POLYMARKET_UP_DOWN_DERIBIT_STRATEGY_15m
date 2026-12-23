@@ -1211,46 +1211,6 @@ def test_sqlite_mirror_signal_status_survives_legacy_processed_cache_eviction(tm
     assert row["status"] == "accepted"
 
 
-def test_mirror_signal_raw_reader_decodes_without_ack():
-    signal = MirrorTradeSignal(
-        signal_id="sig-raw",
-        source_instance_id=773,
-        source_config_hash="hash",
-        market_id="market",
-        event="ENTRY",
-        direction="UP",
-    )
-
-    class FakeRedis:
-        def __init__(self):
-            self.xread_args = None
-            self.xack_called = False
-
-        def xread(self, streams, **kwargs):
-            self.xread_args = (streams, kwargs)
-            return [
-                (
-                    b"trade.mirror.signals",
-                    [(b"1-0", {b"payload": json.dumps(signal.to_dict()).encode("utf-8")})],
-                )
-            ]
-
-        def xack(self, *args):
-            self.xack_called = True
-
-    fake = FakeRedis()
-    subscriber = RedisMirrorSignalSubscriber.__new__(RedisMirrorSignalSubscriber)
-    subscriber.stream = "trade.mirror.signals"
-    subscriber.count = 50
-    subscriber._client = fake
-
-    messages = subscriber.read_after("0-0", block_ms=250, count=1)
-
-    assert messages == [("1-0", signal)]
-    assert fake.xread_args == ({"trade.mirror.signals": "0-0"}, {"count": 1, "block": 250})
-    assert fake.xack_called is False
-
-
 def test_mirror_signal_consumer_group_reader_defers_stream_ack():
     signal = MirrorTradeSignal(
         signal_id="sig-group",
@@ -1424,16 +1384,3 @@ def test_mirror_publisher_heartbeat_stale_is_audited(tmp_path):
     trader._check_mirror_publisher_heartbeat()
 
     assert _risk_event_count(trader, "mirror_publisher_heartbeat_stale") == 1
-
-
-def test_mirror_signal_raw_reader_skips_bad_payload():
-    class FakeRedis:
-        def xread(self, streams, **kwargs):
-            return [(b"trade.mirror.signals", [(b"1-0", {b"payload": b"not-json"})])]
-
-    subscriber = RedisMirrorSignalSubscriber.__new__(RedisMirrorSignalSubscriber)
-    subscriber.stream = "trade.mirror.signals"
-    subscriber.count = 50
-    subscriber._client = FakeRedis()
-
-    assert subscriber.read_after("0-0") == [("1-0", None)]

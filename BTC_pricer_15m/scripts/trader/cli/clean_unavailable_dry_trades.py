@@ -1,7 +1,6 @@
 """Generic offline cleaner for phantom dry-run grid fills.
 
-Replaces the hard-coded ``scripts/cleanup_phantom_1271.py`` one-off. Identifies
-grid (paper) ENTRYs that the live trader could not actually place, and corrects
+Identifies grid (paper) ENTRYs that the live trader could not actually place, and corrects
 them with append-only ``ENTRY_VOID`` markers so the rebuilt leaderboard reflects
 live-achievable fills. Report-only by default; ``--apply`` to write.
 

@@ -223,15 +223,6 @@ def is_taker_blocking_error(text: object) -> bool:
     return any(tok in low for tok in _TAKER_BLOCK_TOKENS)
 
 
-def is_hard_taker_outage(text: object) -> bool:
-    """True for sustained "not now" rejections (post-only / 425 / 503) where the
-    retry loop should fast-fail instead of hammering doomed attempts."""
-    if not text:
-        return False
-    low = str(text).lower()
-    return any(tok in low for tok in _HARD_OUTAGE_TOKENS)
-
-
 def parse_retry_after(text: object) -> Optional[float]:
     """Extract ``retry_after_seconds`` from a 503 post-only error body, if present."""
     if not text:

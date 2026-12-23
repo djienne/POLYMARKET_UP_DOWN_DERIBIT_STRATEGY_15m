@@ -122,15 +122,6 @@ def test_taker_blocking_error_ignores_unrelated(tmp_path: Path) -> None:
     assert clob_health.is_taker_blocking_error(None) is False
 
 
-def test_hard_outage_is_subset() -> None:
-    # post-only / 425 / 503 are hard outages (retry loop should fast-fail)...
-    assert clob_health.is_hard_taker_outage("post_only_mode") is True
-    assert clob_health.is_hard_taker_outage("status_code=425, service not ready") is True
-    # ...but a transient timeout/connection blip is not (let the retry loop run).
-    assert clob_health.is_hard_taker_outage("read timed out") is False
-    assert clob_health.is_taker_blocking_error("read timed out") is True
-
-
 @pytest.mark.parametrize(
     "msg, expected",
     [

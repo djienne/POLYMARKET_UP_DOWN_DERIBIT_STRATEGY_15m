@@ -54,8 +54,7 @@ class CancelResult:
 #   amount = max decimals on the USDC maker_amount (i.e. price × size).
 #
 # For BTC up/down 15-min markets (tick=0.01) → price=2, size=2, amount=4.
-# An earlier hard-coded rounding to size=4 caused order rejections — see
-# plan tingly-foraging-pebble.md.
+# An earlier hard-coded rounding to size=4 caused order rejections.
 # ---------------------------------------------------------------------------
 
 ROUNDING_CONFIG: dict[str, dict[str, int]] = {

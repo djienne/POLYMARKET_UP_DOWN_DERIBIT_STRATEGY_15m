@@ -105,14 +105,13 @@ From `BTC_pricer_15m/`, rebuild before testing the current image:
 
 ```powershell
 docker compose --profile local-live build
-docker compose run --rm --no-deps -v /app/results calc python -m pytest
+docker run --rm --cpus 8 --network none -e OPENBLAS_NUM_THREADS=1 -e NUMBA_NUM_THREADS=1 -v /app/results btc_pricer_15m-calc:latest sh -c "ls tests/test_*.py | xargs -P 8 -n 4 python -m pytest -q"
 ```
 
-The calc command replaces the live results bind mount with an isolated anonymous volume.
-This also prevents fixture setup from scanning production settlement history.
+The command gives the tests an empty `results/` folder, so they never see production files.
 The Redis lease and calc-entrypoint integration checks require `TEST_REDIS_URL`
-pointing to a disposable Redis broker. Supply it with `compose run -e
-TEST_REDIS_URL=redis://<test-container>:6379/0`; never point tests at production Redis.
+pointing to a disposable Redis broker. Supply it with `docker run -e
+TEST_REDIS_URL=redis://<test-container>:6379/0` and a shared network; never point tests at production Redis.
 
 Calc's full suite includes the mandatory undefined-name check in
 `tests/test_pyflakes_smoke.py`. Test fixtures must use isolated results paths;

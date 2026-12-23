@@ -25,7 +25,7 @@ import threading
 import time
 from decimal import Decimal, InvalidOperation
 from collections import deque
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Optional
 
 from btc_pricer.utils.price_sanity import (
@@ -200,21 +200,6 @@ class ChainlinkPriceFeed:
             "receive_age_seconds": max(0.0, now - receive_time),
         }
 
-    def get_latest_price_if_fresh(
-        self,
-        max_age_seconds: float = RTDS_SPOT_FRESH_SECONDS,
-    ) -> Optional[float]:
-        """Return latest price only when both source and receive ages are fresh."""
-        info = self.get_latest_price_info()
-        if info is None:
-            return None
-        if (
-            float(info["source_age_seconds"]) <= max_age_seconds
-            and float(info["receive_age_seconds"]) <= max_age_seconds
-        ):
-            return float(info["price"])
-        return None
-
     def get_price_at(self, timestamp_utc: datetime) -> Optional[float]:
         """Get the Chainlink BTC/USD price closest to a specific timestamp.
 
@@ -240,7 +225,7 @@ class ChainlinkPriceFeed:
 
         diff_s = best_diff / 1000
         if diff_s > 15:
-            log.warning(f"Closest Chainlink point is {diff_s:.0f}s from target â€” too stale (>15s)")
+            log.warning(f"Closest Chainlink point is {diff_s:.0f}s from target — too stale (>15s)")
             return None
 
         log.debug(f"Chainlink price at target: ${best_price:,.2f} ({diff_s:.0f}s offset)")
@@ -257,7 +242,7 @@ class ChainlinkPriceFeed:
 
         Distinct from :meth:`get_price_at`, which returns the closest point in
         either direction. This method matches Polymarket's resolution
-        semantics for window-start barriers â€” the resolution price is the
+        semantics for window-start barriers — the resolution price is the
         Chainlink round at-or-after the boundary.
 
         Returns:
@@ -274,7 +259,7 @@ class ChainlinkPriceFeed:
             for ts_ms, price in self._buffer:
                 offset_ms = ts_ms - target_ms
                 if offset_ms < 0:
-                    continue  # before window start â€” skip
+                    continue  # before window start — skip
                 if offset_ms < best_offset_ms:
                     best_offset_ms = offset_ms
                     best_price = price
@@ -286,7 +271,7 @@ class ChainlinkPriceFeed:
         offset_s = best_offset_ms / 1000
         if offset_s > max_offset_s:
             log.debug(
-                "Earliest at-or-after Chainlink point is %.0fs after target â€” too late (>%s s)",
+                "Earliest at-or-after Chainlink point is %.0fs after target — too late (>%s s)",
                 offset_s,
                 max_offset_s,
             )
@@ -455,9 +440,9 @@ class ChainlinkPriceFeed:
                 self._process_message(msg)
             except asyncio.TimeoutError:
                 # 60s without any message (not even from re-subscribe)
-                # Something is wrong â€” let session restart
+                # Something is wrong — let session restart
                 if self._running:
-                    log.warning("No WebSocket message for 60s â€” reconnecting")
+                    log.warning("No WebSocket message for 60s — reconnecting")
                 return
             except Exception as e:
                 if self._running:
@@ -468,7 +453,7 @@ class ChainlinkPriceFeed:
         """Force reconnect when prices stop flowing despite a live socket.
 
         Track the last-buffered-price time and tear the socket down if it goes
-        stale â€” the outer reconnect loop will then start a fresh session.
+        stale — the outer reconnect loop will then start a fresh session.
         """
         while self._running:
             await asyncio.sleep(UNHEALTHY_CHECK_INTERVAL)
@@ -480,7 +465,7 @@ class ChainlinkPriceFeed:
             idle = time.time() - self._last_price_time
             if idle > UNHEALTHY_RECONNECT_SECONDS:
                 log.warning(
-                    f"No Chainlink price for {idle:.0f}s on live socket â€” forcing reconnect"
+                    f"No Chainlink price for {idle:.0f}s on live socket — forcing reconnect"
                 )
                 try:
                     await ws.close()

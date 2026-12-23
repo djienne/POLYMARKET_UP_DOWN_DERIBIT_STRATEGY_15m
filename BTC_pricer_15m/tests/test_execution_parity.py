@@ -5,7 +5,6 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Optional
 
 import pytest
 
@@ -13,7 +12,7 @@ from scripts.trader.config import DEFAULT_DRY_RUN_FRICTION_PCT, TraderConfig
 from scripts.trader.executor import Executor, OrderResult, normalize_limit_buy
 from scripts.trader.executor_paper import PaperExecutor
 from scripts.trader.order_book import OrderBookSnapshot, clone_order_book
-from scripts.trader.position import Direction, MicroPosition, TradeResult
+from scripts.trader.position import TradeResult
 from scripts.trader.single_trader import SingleTrader
 from scripts.trader.state import StateManager
 from tests.conftest import make_order_book
@@ -529,7 +528,7 @@ class TestCurrentMarketFees:
         book = OrderBookSnapshot("tok", .5, .6, [(.5, 9.95)], [(.6, 1000)], "")
         executor = PaperExecutor(order_book_client=_StubOrderBookClient(book))
         executor.set_fee_schedule(self.FEES, token_id="tok")
-        executor.set_position("tok", 10)
+        executor._simulated_positions["tok"] = 10
         result = executor.sell_market("tok", 10)
         assert not result.success
         assert executor.get_position("tok") == 10

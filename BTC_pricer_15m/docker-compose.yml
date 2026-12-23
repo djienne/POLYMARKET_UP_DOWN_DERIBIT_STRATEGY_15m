@@ -192,8 +192,7 @@ services:
 
   live:
     # Only starts under the "local-live" profile — `python manage.py live local`
-    # handles that. A bare `docker compose up -d` brings up only `grid`, so there
-    # is no risk of auto-starting live alongside a VPS live.
+    # handles that. A bare `docker compose up -d` never starts it.
     profiles: ["local-live"]
     build:
       context: .

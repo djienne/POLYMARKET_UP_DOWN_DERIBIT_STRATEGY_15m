@@ -1,6 +1,7 @@
 """Current-contract regression through producer payloads, feed and settlement."""
 import json
 import logging
+import threading
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -458,8 +459,7 @@ def test_twap_producer_waits_for_usable_source_observation(tmp_path, monkeypatch
         assert 0 < timeout_s <= 1.0
         waits.append(sequence)
         if mode == "no_update":
-            import time
-            time.sleep(timeout_s)
+            threading.Event().wait(timeout_s)
             return old
         if mode in ("stale", "future"):
             daemon._stop = True

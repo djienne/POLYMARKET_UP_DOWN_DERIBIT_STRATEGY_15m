@@ -11,12 +11,10 @@ exact time horizon needed.
 
 import math
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
-import numpy as np
-from scipy.stats import norm, lognorm
+from typing import List
+from scipy.stats import norm
 
 from ..constants import DAYS_PER_YEAR
-from .ssvi import SSVIModel, SSVIParams
 
 
 @dataclass
@@ -131,53 +129,6 @@ class IntradayForecaster:
         """
         self.use_drift = use_drift
         self.annual_drift = annual_drift
-
-    def extract_atm_iv(
-        self,
-        ssvi_params: SSVIParams
-    ) -> float:
-        """Extract ATM implied volatility from SSVI parameters.
-
-        Args:
-            ssvi_params: Fitted SSVI parameters.
-
-        Returns:
-            ATM implied volatility (annualized).
-        """
-        model = SSVIModel(ssvi_params)
-        # ATM is at log-moneyness k = 0
-        return model.implied_volatility(0)
-
-    def extract_atm_iv_from_options(
-        self,
-        options: List,
-        forward: float
-    ) -> float:
-        """Extract ATM IV directly from option data.
-
-        Args:
-            options: List of FilteredOption objects.
-            forward: Forward price.
-
-        Returns:
-            ATM implied volatility (annualized).
-        """
-        if not options:
-            raise ValueError("No options provided")
-
-        # Find options closest to ATM
-        atm_options = sorted(
-            options,
-            key=lambda o: abs(o.strike - forward)
-        )[:4]  # Take 4 closest
-
-        # Average their IVs
-        ivs = [o.mark_iv for o in atm_options if o.mark_iv > 0]
-
-        if not ivs:
-            raise ValueError("No valid IVs found near ATM")
-
-        return sum(ivs) / len(ivs)
 
     def forecast_single(
         self,
@@ -298,102 +249,6 @@ class IntradayForecaster:
             source_expiry=source_expiry,
             forecasts=forecasts
         )
-
-    def forecast_standard_horizons(
-        self,
-        spot_price: float,
-        atm_iv_annual: float,
-        source_expiry: str = "unknown"
-    ) -> IntradayForecastSeries:
-        """Generate forecasts for standard intraday horizons.
-
-        Horizons: 1h, 2h, 4h, 6h, 8h, 12h, 24h, 48h, 72h
-
-        Args:
-            spot_price: Current spot price.
-            atm_iv_annual: Annualized ATM implied volatility.
-            source_expiry: Name of the expiry used for ATM IV.
-
-        Returns:
-            IntradayForecastSeries with standard horizon forecasts.
-        """
-        standard_hours = [1, 2, 4, 6, 8, 12, 24, 48, 72]
-        return self.forecast_series(
-            spot_price, atm_iv_annual, standard_hours, source_expiry
-        )
-
-    def generate_price_path_samples(
-        self,
-        spot_price: float,
-        atm_iv_annual: float,
-        hours: float,
-        n_samples: int = 10000
-    ) -> np.ndarray:
-        """Generate Monte Carlo samples of future prices.
-
-        Args:
-            spot_price: Current spot price.
-            atm_iv_annual: Annualized ATM IV.
-            hours: Forecast horizon.
-            n_samples: Number of samples to generate.
-
-        Returns:
-            Array of sampled future prices.
-        """
-        T = hours / self.HOURS_PER_YEAR
-        scaled_vol = atm_iv_annual * math.sqrt(T)
-
-        if self.use_drift:
-            forward = spot_price * math.exp(self.annual_drift * T)
-        else:
-            forward = spot_price
-
-        mu_log = math.log(forward) - 0.5 * scaled_vol**2
-
-        # Generate samples
-        z = np.random.standard_normal(n_samples)
-        prices = np.exp(mu_log + scaled_vol * z)
-
-        return prices
-
-    def probability_range(
-        self,
-        spot_price: float,
-        atm_iv_annual: float,
-        hours: float,
-        lower: float,
-        upper: float
-    ) -> float:
-        """Calculate probability of price falling within a range.
-
-        Args:
-            spot_price: Current spot price.
-            atm_iv_annual: Annualized ATM IV.
-            hours: Forecast horizon.
-            lower: Lower price bound.
-            upper: Upper price bound.
-
-        Returns:
-            Probability in [0, 1].
-        """
-        T = hours / self.HOURS_PER_YEAR
-        scaled_vol = atm_iv_annual * math.sqrt(T)
-
-        if self.use_drift:
-            forward = spot_price * math.exp(self.annual_drift * T)
-        else:
-            forward = spot_price
-
-        mu_log = math.log(forward) - 0.5 * scaled_vol**2
-
-        if scaled_vol <= 0:
-            return 1.0 if lower <= forward <= upper else 0.0
-
-        z_lower = (math.log(lower) - mu_log) / scaled_vol if lower > 0 else float('-inf')
-        z_upper = (math.log(upper) - mu_log) / scaled_vol if upper > 0 else float('inf')
-
-        return norm.cdf(z_upper) - norm.cdf(z_lower)
-
 
 def format_intraday_forecast(forecast: IntradayForecast) -> str:
     """Format a single forecast as human-readable string."""

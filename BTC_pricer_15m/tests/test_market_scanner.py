@@ -7,7 +7,6 @@ from scripts.polymarket_btc_15m import (
     parse_window_times_from_title,
     slug_for_timestamp,
     _quarter_hour_floor,
-    _quarter_hour_ceil,
 )
 
 
@@ -79,16 +78,6 @@ class TestFifteenMinute:
         dt = datetime(2026, 4, 12, 14, 37, 0, tzinfo=timezone.utc)
         result = _quarter_hour_floor(dt)
         assert result.minute == 30
-
-    def test_ceil_on_boundary(self):
-        dt = datetime(2026, 4, 12, 14, 30, 0, tzinfo=timezone.utc)
-        assert _quarter_hour_ceil(dt) == dt
-
-    def test_ceil_between(self):
-        dt = datetime(2026, 4, 12, 14, 31, 0, tzinfo=timezone.utc)
-        result = _quarter_hour_ceil(dt)
-        assert result.minute == 45
-
 
 class _FixedDateTime(datetime):
     _now = datetime(2026, 4, 12, 14, 32, 0, tzinfo=timezone.utc)

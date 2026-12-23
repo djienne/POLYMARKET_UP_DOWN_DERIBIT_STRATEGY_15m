@@ -28,7 +28,7 @@ from scipy.optimize import differential_evolution, minimize
 
 from ..constants import DAYS_PER_YEAR
 from .black_scholes import BlackScholes
-from ..utils.fit_stats import calculate_fit_stats, calculate_iv_error_stats, FitStats
+from ..utils.fit_stats import calculate_fit_stats, calculate_iv_error_stats
 
 logger = logging.getLogger(__name__)
 
@@ -276,20 +276,6 @@ class HestonModel:
             return self._price_call_quantlib(forward, strike)
         return self._price_call_native(forward, strike)
 
-    def call_price_native(self, forward: float, strike: float) -> float:
-        """Calculate call via characteristic function (bypasses QuantLib).
-
-        Useful for comparison or when QuantLib gives unexpected results.
-
-        Args:
-            forward: Forward price.
-            strike: Strike price.
-
-        Returns:
-            Forward call price in USD.
-        """
-        return self._price_call_native(forward, strike)
-
     def _heston_charfunc_core(self, u: complex) -> complex:
         """Core Heston characteristic function computation.
 
@@ -357,21 +343,6 @@ class HestonModel:
         F_factor = forward ** (1j * u)
         return F_factor * self._heston_charfunc_core(u)
 
-    def put_price(self, forward: float, strike: float) -> float:
-        """Calculate put option price via put-call parity.
-
-        P = C - (F - K)
-
-        Args:
-            forward: Forward price.
-            strike: Strike price.
-
-        Returns:
-            Forward put price in USD.
-        """
-        call = self.call_price(forward, strike)
-        return call - (forward - strike)
-
     def implied_volatility_strike(self, strike: float, forward: float) -> float:
         """Calculate implied volatility for a given strike.
 
@@ -435,11 +406,6 @@ class HestonModel:
             Array of implied volatilities.
         """
         return np.array([self.implied_volatility(k) for k in k_array])
-
-    def clear_cache(self):
-        """Clear the IV cache."""
-        self._iv_cache.clear()
-
 
 @dataclass
 class HestonFitResult:

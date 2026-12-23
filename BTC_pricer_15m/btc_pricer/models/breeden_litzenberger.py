@@ -13,11 +13,10 @@ f(K) = d²C_fwd/dK²
 
 import math
 from dataclasses import dataclass
-from typing import Callable, Optional, Tuple
+from typing import Optional
 import numpy as np
-from scipy.interpolate import UnivariateSpline, CubicSpline
-from scipy.integrate import simpson, cumulative_trapezoid, quad
-import warnings
+from scipy.interpolate import CubicSpline
+from scipy.integrate import simpson, cumulative_trapezoid
 
 from typing import TYPE_CHECKING
 
@@ -288,91 +287,6 @@ class BreedenLitzenberger:
         model = HestonModel(params, use_quantlib=use_quantlib)
         return self.extract_from_surface(model, forward)
 
-    def extract_from_prices(
-        self,
-        strikes: np.ndarray,
-        call_prices: np.ndarray,
-        forward: float,
-        ttm: float,
-        smoothing: float = 0.0
-    ) -> RNDResult:
-        """Extract RND directly from call prices.
-
-        This method requires smoothing before differentiation.
-
-        Args:
-            strikes: Array of strike prices.
-            call_prices: Array of forward call prices (in USD).
-            forward: Forward price.
-            ttm: Time to maturity.
-            smoothing: Smoothing parameter for spline (0 = interpolation).
-
-        Returns:
-            RNDResult with density and statistics.
-        """
-        warnings = []
-
-        # Sort by strike
-        sort_idx = np.argsort(strikes)
-        strikes = strikes[sort_idx]
-        call_prices = call_prices[sort_idx]
-
-        # Fit smoothing spline
-        spline = UnivariateSpline(strikes, call_prices, s=smoothing, k=3)
-
-        # Create fine grid
-        strike_fine = np.linspace(strikes.min(), strikes.max(), self.strike_grid_points)
-
-        # Second derivative
-        density = spline.derivative(2)(strike_fine)
-
-        # Handle negative values
-        neg_count = np.sum(density < 0)
-        if neg_count > 0:
-            pct_neg = neg_count / len(density) * 100
-            if pct_neg > 5:
-                warnings.append(f"{pct_neg:.1f}% of density values were negative")
-            density = np.maximum(density, 0)
-
-        # Normalize
-        raw_integral = simpson(density, x=strike_fine)
-        if raw_integral > 0:
-            density = density / raw_integral
-        else:
-            warnings.append("Raw density integral was <= 0")
-            return self._invalid_result(forward, ttm, strike_fine, warnings)
-
-        final_integral = simpson(density, x=strike_fine)
-
-        # Statistics
-        stats = self._compute_statistics(strike_fine, density, forward)
-
-        is_valid = True
-        if abs(final_integral - 1.0) > 0.05:
-            warnings.append(f"Density integral = {final_integral:.4f}")
-            is_valid = False
-
-        return RNDResult(
-            strikes=strike_fine,
-            density=density,
-            forward=forward,
-            ttm=ttm,
-            mean=stats["mean"],
-            mode=stats["mode"],
-            variance=stats["variance"],
-            std_dev=stats["std_dev"],
-            skewness=stats["skewness"],
-            kurtosis=stats["kurtosis"],
-            percentile_5=stats["percentile_5"],
-            percentile_25=stats["percentile_25"],
-            percentile_50=stats["percentile_50"],
-            percentile_75=stats["percentile_75"],
-            percentile_95=stats["percentile_95"],
-            integral=final_integral,
-            is_valid=is_valid,
-            warnings=warnings
-        )
-
     def _compute_statistics(
         self,
         strikes: np.ndarray,
@@ -476,28 +390,6 @@ class BreedenLitzenberger:
             warnings=warnings
         )
 
-    def probability_between(
-        self,
-        rnd: RNDResult,
-        lower: float,
-        upper: float
-    ) -> float:
-        """Calculate probability that price falls between two values.
-
-        Args:
-            rnd: RND result.
-            lower: Lower bound.
-            upper: Upper bound.
-
-        Returns:
-            Probability in [0, 1].
-        """
-        mask = (rnd.strikes >= lower) & (rnd.strikes <= upper)
-        if not np.any(mask):
-            return 0.0
-
-        return simpson(rnd.density[mask], x=rnd.strikes[mask])
-
     def probability_above(self, rnd: RNDResult, threshold: float) -> float:
         """Calculate probability that price is above threshold.
 
@@ -531,148 +423,3 @@ class BreedenLitzenberger:
             return 0.0
         cdf = cdf / cdf[-1]
         return float(np.clip(np.interp(threshold, rnd.strikes, cdf), 0.0, 1.0))
-
-    def probability_between_continuous(
-        self,
-        rnd: RNDResult,
-        lower: float,
-        upper: float
-    ) -> float:
-        """Calculate probability using continuous spline integration.
-
-        More accurate than discrete grid method for narrow ranges.
-
-        Args:
-            rnd: RND result.
-            lower: Lower bound.
-            upper: Upper bound.
-
-        Returns:
-            Probability in [0, 1].
-        """
-        pdf_spline = CubicSpline(rnd.strikes, rnd.density, extrapolate=False)
-
-        # Clamp to valid range
-        lower = max(lower, rnd.strikes[0])
-        upper = min(upper, rnd.strikes[-1])
-
-        if lower >= upper:
-            return 0.0
-
-        # Suppress integration warnings for edge cases
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            result, _ = quad(pdf_spline, lower, upper, limit=100)
-
-        return max(0.0, min(1.0, result))
-
-    def price_derivative(
-        self,
-        rnd: RNDResult,
-        payoff_func: Callable[[np.ndarray], np.ndarray],
-        discount_factor: float = 1.0
-    ) -> float:
-        """Price an arbitrary derivative using the RND.
-
-        V = DF * E[payoff(S_T)] = DF * integral(payoff(K) * f(K) dK)
-
-        Args:
-            rnd: RND result.
-            payoff_func: Function mapping strike array to payoff array.
-            discount_factor: Discount factor for present value.
-
-        Returns:
-            Derivative price in USD.
-        """
-        payoffs = payoff_func(rnd.strikes)
-
-        # Suppress integration warnings for edge cases
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            expected_payoff = simpson(payoffs * rnd.density, x=rnd.strikes)
-
-        return discount_factor * expected_payoff
-
-    def price_call(
-        self,
-        rnd: RNDResult,
-        strike: float,
-        discount_factor: float = 1.0
-    ) -> float:
-        """Price a call option using the RND.
-
-        Args:
-            rnd: RND result.
-            strike: Strike price.
-            discount_factor: Discount factor for present value.
-
-        Returns:
-            Call price in USD.
-        """
-        return self.price_derivative(
-            rnd,
-            lambda S: np.maximum(S - strike, 0),
-            discount_factor
-        )
-
-    def price_put(
-        self,
-        rnd: RNDResult,
-        strike: float,
-        discount_factor: float = 1.0
-    ) -> float:
-        """Price a put option using the RND.
-
-        Args:
-            rnd: RND result.
-            strike: Strike price.
-            discount_factor: Discount factor for present value.
-
-        Returns:
-            Put price in USD.
-        """
-        return self.price_derivative(
-            rnd,
-            lambda S: np.maximum(strike - S, 0),
-            discount_factor
-        )
-
-    def price_digital_call(
-        self,
-        rnd: RNDResult,
-        strike: float,
-        discount_factor: float = 1.0
-    ) -> float:
-        """Price a digital (binary) call option using the RND.
-
-        Pays 1 if S_T > strike, 0 otherwise.
-
-        Args:
-            rnd: RND result.
-            strike: Strike price.
-            discount_factor: Discount factor for present value.
-
-        Returns:
-            Digital call price (probability * DF).
-        """
-        return discount_factor * self.probability_above(rnd, strike)
-
-    def price_digital_put(
-        self,
-        rnd: RNDResult,
-        strike: float,
-        discount_factor: float = 1.0
-    ) -> float:
-        """Price a digital (binary) put option using the RND.
-
-        Pays 1 if S_T < strike, 0 otherwise.
-
-        Args:
-            rnd: RND result.
-            strike: Strike price.
-            discount_factor: Discount factor for present value.
-
-        Returns:
-            Digital put price (probability * DF).
-        """
-        return discount_factor * self.probability_below(rnd, strike)

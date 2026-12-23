@@ -245,14 +245,6 @@ def _quarter_hour_floor(dt):
     return dt.replace(minute=minute, second=0, microsecond=0)
 
 
-def _quarter_hour_ceil(dt):
-    """Round datetime up to next 15-minute boundary."""
-    floored = _quarter_hour_floor(dt)
-    if floored == dt:
-        return dt
-    return floored + timedelta(minutes=15)
-
-
 def slug_for_timestamp(ts_utc):
     """Build the Gamma API slug for a 15-min market given window start UTC."""
     epoch = int(ts_utc.timestamp())
