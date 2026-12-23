@@ -283,6 +283,12 @@ def payout_for_position(payouts, token_id: str, direction) -> Optional[float]:
         return None
 
 
+def tracks_chainlink(source: str) -> bool:
+    """True for the paid Chainlink feed and for the exchange median levelled to it through GMX."""
+    source = str(source or "")
+    return source == "polymarket_rtds" or (source.startswith("ws_median(") and source.endswith("+gmx"))
+
+
 def book_age_seconds(tick, now: Optional[datetime] = None) -> Optional[float]:
     """Seconds since either side's book last changed, by Polymarket's own stamp; None if unstamped."""
     changed = []

@@ -35,7 +35,7 @@ TAG = "5m" if ROOT.name.endswith("_5m") or (ROOT / "results/5m_ticks.current.csv
 LOGS = {"15m": "15m_live_tick_eval.current*.csv*", "5m": "5m_ticks.current*.csv*"}[TAG]
 COLUMNS = {"timestamp": "ts", "market_id": "mk", "elapsed_seconds": "el", "remaining_seconds": "rem", "spot_price": "spot",
            "barrier": "bar", "barrier_confirmed": "conf", "up_model_prob": "up", "up_poly_prob": "uq", "down_poly_prob": "dq",
-           "up_executable_price": "ua", "down_executable_price": "da", "book_age_s": "age"}
+           "up_executable_price": "ua", "down_executable_price": "da", "book_age_s": "age", "input_reason": "refused"}
 
 
 def read_log(path):
@@ -45,6 +45,8 @@ def read_log(path):
         return None
     if "up_executable_price" not in d:
         return None
+    if "input_reason" in d:  # since 2026-12-23: the bot's own verdict on its inputs, empty when usable
+        d["input_reason"] = np.where(d.input_reason.isna(), "0", "1")
     d = d.rename(columns=COLUMNS).reindex(columns=list(COLUMNS.values()))
     d["ts"] = (pd.to_datetime(d.ts, utc=True, errors="coerce", format="ISO8601") - pd.Timestamp(0, tz="UTC")).dt.total_seconds()
     d["mk"] = d.mk.str[-10:]
@@ -108,7 +110,10 @@ def load(since, workers):
     def unchanged(columns):
         moved = first | pd.concat([a[c].ne(a[c].shift()) & ~(a[c].isna() & a[c].shift().isna()) for c in columns], axis=1).any(axis=1)
         return a.ts - a.ts.where(moved).ffill()
-    a["ok"] = ((a.conf == 1) & a.p.notna() & (unchanged(["spot"]) <= 3) & (unchanged(["up"]) <= 3)
+    # Older logs do not say whether the inputs were fresh: guess it from how long they stood still.
+    # Not possible since the probability is priced on every tick, so there the bot's verdict counts.
+    fresh = np.where(a.refused.notna(), a.refused == 0, (unchanged(["spot"]) <= 3) & (unchanged(["up"]) <= 3))
+    a["ok"] = ((a.conf == 1) & a.p.notna() & fresh
                & (a.age.where(a.age.notna(), unchanged(["ua", "da"])) <= 15))
     return a, {m: v[1] for m, v in known.items()}
 

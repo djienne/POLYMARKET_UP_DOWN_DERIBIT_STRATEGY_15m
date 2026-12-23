@@ -16,6 +16,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+from btc_pricer.constants import DAYS_PER_YEAR
+from btc_pricer.models.ssvi import SSVIParams
+from btc_pricer.models.terminal_probability import twap_probability_above
 from scripts.polymarket_btc_15m import (
     find_active_15m_market,
     extract_market_data,
@@ -37,7 +40,7 @@ from scripts.trader.order_book import (
     clone_order_book,
 )
 from scripts.trader.spot_ipc import RedisSpotConsumer
-from scripts.trader.contracts import AUTHORITATIVE_PAYOUT_SOURCES, MarketContract, TWAP_PAYOFF, entry_inputs_valid, payout_for_position
+from scripts.trader.contracts import AUTHORITATIVE_PAYOUT_SOURCES, MarketContract, TWAP_PAYOFF, entry_inputs_valid, payout_for_position, tracks_chainlink
 
 log = logging.getLogger(__name__)
 
@@ -160,6 +163,8 @@ class TickData:
     #   "local_mc_cdf" — prob_above/below re-thresholded from the event's MC
     #                    terminal distribution at the live spot this tick;
     #   "event_scalar" — the event's frozen scalar probability (legacy path);
+    #   "twap_local"   — 60 s average priced here on the newest spot;
+    #   "twap_event"   — 60 s average as published by calc;
     #   ""             — 0.5/0.5 prior (no event).
     prob_source: str = ""
     prob_spot_age_s: float = -1.0
@@ -174,6 +179,11 @@ class TickData:
     probability_evaluated_at: Optional[datetime] = None
     probability_spot_observed_at: Optional[datetime] = None
     probability_max_age_s: float = 2.0
+    # Why the entry inputs were refused ("" = usable), the signals that refusal removed,
+    # and what the probability was computed from. For the logs; no decision reads them.
+    input_reason: str = ""
+    refused_signal_index: Optional[dict] = None
+    probability_inputs: Optional[dict] = None
     settlement_payouts: Optional[dict] = None
     settlement_source: str = ""
 
@@ -231,8 +241,8 @@ class SharedDataFeed:
         # Binance outcomes stay fail-open and uncached with a retry limiter.
         self._sanity_verdicts: dict = {}
         self._sanity_last_attempt: float = 0.0
-        # Legacy terminal-price re-evaluation only. Current contract inputs
-        # use v5 producer scalars and two-second source/pricing age checks.
+        # Prices the event's surface again at the newest spot. The two-second
+        # source/pricing age checks apply to the result as to calc's own number.
         self._local_eval_enabled = bool(local_prob_eval_enabled)
         self._local_eval_event_max_age_s = float(local_eval_event_max_age_s)
         self._local_eval_spot_max_age_s = float(local_eval_spot_max_age_s)
@@ -248,6 +258,9 @@ class SharedDataFeed:
                 "local probability re-evaluation ENABLED (%d signal param combos)",
                 len(self._local_signal_params),
             )
+            # Compile the solver now (several seconds at these CPU limits), not on the first tick.
+            warm = SSVIParams(theta=6e-7, rho=0.0, phi=1000.0, ttm=300.0 / (86400.0 * DAYS_PER_YEAR))
+            twap_probability_above(warm, 80_000.0, 80_000.0, 80_000.0)
         self.hybrid_calibration_enabled = hybrid_calibration_enabled
 
         # Note: live and grid containers no longer hold a Chainlink WebSocket.
@@ -1026,12 +1039,16 @@ class SharedDataFeed:
         # result after them; stale terminal marginals must never price TWAP.
         probability_evaluated_at = None
         probability_spot_observed_at = None
+        probability_inputs = None
         twap_signals = None
         if contract_raw is not None and not is_expired and not settlement_pending:
             if self._hybrid_broker is not None:
                 self._hybrid_broker.poll_inbox()  # include arrivals during delayed-book work even without push IPC
             fresh_event = self._hybrid_broker.latest_for_market(self._current_market_id, max_age_s=2.0) if self._hybrid_broker is not None else None
-            fresh_event = self._await_fresher_entry_event(fresh_event, contract, start_utc, end_utc)
+            local = self._price_on_newest_spot(fresh_event, contract.payoff_kind)
+            if local is None:
+                fresh_event = self._await_fresher_entry_event(fresh_event, contract, start_utc, end_utc)
+                local = self._price_on_newest_spot(fresh_event, contract.payoff_kind)
             latest_event = fresh_event
             prob_source = ""
             self._latest_entry_signals = ()
@@ -1047,8 +1064,15 @@ class SharedDataFeed:
                 if fresh_event.spot_price is not None and fresh_event.spot_price > 0:
                     spot = fresh_event.spot_price
                 model_used = fresh_event.model_used
-                prob_source = "twap_mc_scalar" if contract.payoff_kind == TWAP_PAYOFF else "event_scalar"
-                from scripts.trader.local_eval import compute_entry_signals
+                prob_source = "twap_event" if contract.payoff_kind == TWAP_PAYOFF else "event_scalar"
+                from scripts.trader.local_eval import compute_entry_signals, twap_inputs_from_event
+                probability_inputs = twap_inputs_from_event(fresh_event)
+                if local is not None:
+                    prob_above, prob_below = local["prob_above"], local["prob_below"]
+                    spot, spot_source, prob_source = local["spot_price"], local["spot_source"], local["prob_source"]
+                    probability_evaluated_at = local["probability_evaluated_at"]
+                    probability_spot_observed_at = local["probability_spot_observed_at"]
+                    probability_inputs = local["probability_inputs"]
                 twap_signals = compute_entry_signals(
                     prob_above, prob_below,
                     up_snap.best_ask if up_snap is not None else 0.0,
@@ -1246,6 +1270,7 @@ class SharedDataFeed:
             contract_metadata=contract_raw,
             probability_evaluated_at=probability_evaluated_at,
             probability_spot_observed_at=probability_spot_observed_at,
+            probability_inputs=probability_inputs,
             settlement_payouts=settlement_payouts,
             settlement_source=settlement_source,
         )
@@ -1260,8 +1285,53 @@ class SharedDataFeed:
             spot_age_s=prob_spot_age_s,
         )
         if not valid:
-            tick_result = replace(tick_result, entry_signals=(), entry_signal_index={})
+            tick_result = replace(tick_result, entry_signals=(), entry_signal_index={},
+                                  input_reason=_reason, refused_signal_index=signal_index)
         return tick_result
+
+    def _price_on_newest_spot(self, event, payoff_kind: str) -> Optional[dict]:
+        """Tick fields for ``event`` priced on the newest Redis spot, or None to keep calc's number.
+
+        The event itself must still be under 2 s old, so a stalled calc keeps blocking entries.
+        """
+        if (not self._local_eval_enabled or self._spot_consumer is None or event is None
+                or payoff_kind != TWAP_PAYOFF or getattr(event, "payoff_kind", "") != TWAP_PAYOFF):
+            return None
+        newest = self._spot_consumer.latest(max_age_s=self._local_eval_spot_max_age_s)
+        if newest is None:
+            return None
+        now = datetime.now(timezone.utc)
+        observed = datetime.fromtimestamp(newest.source_timestamp_ms / 1000.0, timezone.utc)
+        try:
+            if (now - datetime.fromisoformat(event.probability_evaluated_at_iso)).total_seconds() > 2.0:
+                return None
+            if not datetime.fromisoformat(event.probability_spot_observed_at_iso) < observed <= now:
+                return None
+        except (TypeError, ValueError):
+            return None
+        if tracks_chainlink(event.spot_source) and not tracks_chainlink(newest.source):
+            return None  # live would refuse this spot: calc's number is the better one
+        from scripts.trader.local_eval import evaluate_twap_from_event
+        priced = evaluate_twap_from_event(event, spot=newest.price, now=now)
+        if priced is None:
+            return None
+        above, inputs = priced
+        return {
+            "prob_above": above, "prob_below": 1.0 - above, "spot_price": newest.price,
+            "spot_source": newest.source, "prob_source": "twap_local",
+            "probability_evaluated_at": now, "probability_spot_observed_at": observed,
+            "probability_inputs": inputs,
+        }
+
+    def refresh_probability(self, tick: TickData) -> TickData:
+        """``tick`` with its probability priced on the newest spot; unchanged if that is not possible."""
+        if self._hybrid_broker is None:
+            return tick
+        event = self._hybrid_broker.latest_for_market(tick.market_id, max_age_s=2.0)
+        if event is None or event.barrier != tick.barrier:
+            return tick
+        local = self._price_on_newest_spot(event, tick.payoff_kind)
+        return replace(tick, **local) if local is not None else tick
 
     def _record_entry_freshness(self, reason: str, *, counted: bool, spot_age_s: float) -> None:
         """Count entry-input validity over one market's permitted entry window.

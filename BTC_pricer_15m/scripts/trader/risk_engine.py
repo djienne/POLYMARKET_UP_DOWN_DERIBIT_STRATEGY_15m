@@ -76,6 +76,7 @@ class RiskEngine:
         if shares <= 0 or avg_price <= 0:
             return None
 
+        self._slippage_book = (token_id, book)
         best_ask_price, best_ask_size = book.asks[0]
         best_ask_depth_usd = best_ask_price * best_ask_size
         slip_pct = (avg_price / best_ask_price) - 1.0 if best_ask_price > 0 else 0.0
@@ -100,8 +101,15 @@ class RiskEngine:
             self.last_entry_recheck_details["reason"] = "no_order_book_client"
             return None
 
+        # A mirror entry waits no delay between its checks, so all of them use the book that
+        # check_slippage read a moment ago. Reading it three times cost about 0.1 s before the order.
+        token, shared_book = getattr(self, "_slippage_book", None) or ("", None)
+        self._slippage_book = None
+        if not mirror_controlled or token != token_id:
+            shared_book = None
+
         def simulate_once(label: str) -> Optional[float]:
-            book = self.order_book_client.fetch_order_book(token_id)
+            book = shared_book or self.order_book_client.fetch_order_book(token_id)
             if book is None or not book.asks:
                 self.last_entry_recheck_details[f"{label}_reason"] = "book_unavailable"
                 return None
@@ -132,7 +140,7 @@ class RiskEngine:
         self.last_entry_recheck_details["delay_s"] = f"{delay_s:.3f}"
         if delay_s > 0:
             time.sleep(delay_s)
-        second_avg = simulate_once("second")
+        second_avg = first_avg if mirror_controlled else simulate_once("second")
         if second_avg is None:
             self._log("Entry blocked: delayed book cannot fill intended notional")
             self.last_entry_recheck_details["reason"] = "delayed_book_no_fill"

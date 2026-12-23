@@ -637,7 +637,18 @@ class SingleTrader:
             age = (datetime.now(timezone.utc) - received_at).total_seconds()
             if age > max_age:
                 return None
-        return tick
+        return self._with_newest_probability(tick)
+
+    def _with_newest_probability(self, tick):
+        """``tick`` priced on the newest spot through the feed (set by main); unchanged on any failure."""
+        refresh = getattr(self, "refresh_probability", None)
+        if tick is None or not callable(refresh):
+            return tick
+        try:
+            return refresh(tick)
+        except Exception as exc:  # noqa: BLE001 - the age checks still judge the tick as it was
+            self.log(f"[WARN] probability refresh failed: {exc}")
+            return tick
 
     def _queue_async_mirror_entry(self, signal: MirrorTradeSignal) -> None:
         self._ensure_mirror_async_runtime()
@@ -2538,7 +2549,21 @@ class SingleTrader:
             up_ask_size=up["ask_size"],
             down_ask_size=down["ask_size"],
             book_age_s=book_age_seconds(tick),
+            input_reason=getattr(tick, "input_reason", ""),
+            prob_source=getattr(tick, "prob_source", ""),
+            spot_age_s=self._age_at(tick, "probability_spot_observed_at"),
+            prob_age_s=self._age_at(tick, "probability_evaluated_at"),
+            probability_inputs=getattr(tick, "probability_inputs", None),
         )
+
+    @staticmethod
+    def _age_at(tick, field: str, now: Optional[datetime] = None) -> Optional[float]:
+        """Age in seconds of ``tick.<field>``, at ``now`` or when the tick was built."""
+        at, now = getattr(tick, field, None), now or getattr(tick, "timestamp", None)
+        try:
+            return (now - at).total_seconds()
+        except TypeError:
+            return None
 
     # ---------------------------------------------------------------
     # Edge evaluation (replaces _run_edge_check subprocess pipeline)
@@ -3332,6 +3357,26 @@ class SingleTrader:
         except Exception as exc:  # noqa: BLE001 - never break the order/tick path
             log.debug("availability ledger refresh failed (ignored): %s", exc)
 
+    def _log_entry_decision(self, signal, tick, attempt, attempt_at: datetime, attempt_number: int) -> None:
+        """What was known at the signal and before the POST, with the seconds to each step.
+
+        Runs after the order: a logging failure must not disturb the handling of a real position."""
+        try:
+            self._log_mirror_signal_audit(
+                signal, stage="decision", status="entered" if attempt.entered else "not_entered",
+                reason="" if attempt.entered else attempt.rejection_reason, attempt=attempt_number,
+                details={
+                    "at_signal": {
+                        "prob_up": getattr(tick, "prob_above", None), "spot": getattr(tick, "spot_price", None),
+                        "prob_source": getattr(tick, "prob_source", ""),
+                        "spot_age_s": self._age_at(tick, "probability_spot_observed_at", attempt_at),
+                    },
+                    "before_post": getattr(self, "_entry_trace", {}),
+                },
+            )
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"[WARN] entry decision log failed: {exc}")
+
     def _handle_mirror_entry(
         self,
         signal: MirrorTradeSignal,
@@ -3383,6 +3428,7 @@ class SingleTrader:
             )
             self.log(f"Mirror ENTRY skipped: probability priced on '{tick.spot_source}' spot, not Chainlink")
             return "spot_not_chainlink"
+        attempt_at = datetime.now(timezone.utc)
         attempt_number =int(self._mirror_entry_retry_attempts.get(signal.signal_id, 0) or 0) + 1
         latency = self._mirror_signal_latency_details(signal)
         self._log_mirror_signal_audit(
@@ -3416,6 +3462,7 @@ class SingleTrader:
                     f"for {signal.signal_id}"
                 )
         attempt = self.execute_entry(opportunity)
+        self._log_entry_decision(signal, tick, attempt, attempt_at, attempt_number)
         if not attempt.entered:
             details = attempt.rejection_details or {}
             audit_details = {
@@ -4204,6 +4251,13 @@ class SingleTrader:
 
     def execute_entry(self, opportunity: dict) -> EntryAttemptResult:
         """Execute a trade entry (paper or live)."""
+        # Seconds from here to each step, and the numbers judged before the POST (mirror audit log).
+        started = time.monotonic()
+        trace = self._entry_trace = {}
+
+        def mark(step: str) -> None:
+            trace[f"{step}_s"] = round(time.monotonic() - started, 3)
+
         if getattr(self.state, "pending_entry", None):
             return EntryAttemptResult(rejection_reason="pending_entry_unresolved")
         pause_reason = self._entry_pause_reason()
@@ -4307,6 +4361,7 @@ class SingleTrader:
             if real_balance is not None:
                 self.state.current_capital = real_balance
                 capital_source = "live_usdc"
+            mark("balance")
         capital_before_entry = self.state.current_capital
 
         # Calculate order size with floor for Polymarket minimum
@@ -4415,6 +4470,7 @@ class SingleTrader:
                         ),
                     )
 
+        mark("book_checks")
         # Execute buy through executor
         mode = "LIVE" if self.executor.is_live else "PAPER"
         self.log(f"Executing {mode} buy for ${order_size:.2f}")
@@ -4487,9 +4543,18 @@ class SingleTrader:
             if str((self.state.current_market or {}).get("market_id") or "") != market_id:
                 raise ValueError("Market changed before submission")
             if tick is not None:
-                valid, reason = entry_inputs_valid(tick)
+                # Judge the newest BTC price, not the one of the tick that started this entry.
+                current = self._with_newest_probability(tick)
+                now = datetime.now(timezone.utc)
+                trace.update(prob_up=getattr(current, "prob_above", None), spot=getattr(current, "spot_price", None),
+                             prob_source=getattr(current, "prob_source", ""),
+                             spot_age_s=self._age_at(current, "probability_spot_observed_at", now),
+                             prob_age_s=self._age_at(current, "probability_evaluated_at", now))
+                valid, reason = entry_inputs_valid(current)
                 if not valid:
                     raise ValueError(f"Entry no longer eligible before submission: {reason}")
+                if self.executor.is_live and live_entry_spot_not_chainlink(self.config, current):
+                    raise ValueError(f"Entry spot is not Chainlink before submission: {current.spot_source}")
                 if getattr(tick, "payoff_kind", "legacy") != "legacy":
                     end = getattr(tick, "market_end_time", None)
                     if end is None:
@@ -4498,16 +4563,18 @@ class SingleTrader:
                     elapsed = float(tick.window_duration_seconds) - remaining
                     if remaining <= self.config.no_trade_last_seconds or elapsed < self.config.no_trade_first_seconds:
                         raise ValueError("Entry window closed before submission")
-                    p = tick.prob_above if direction == "UP" else tick.prob_below
+                    p = current.prob_above if direction == "UP" else current.prob_below
                     alpha = self.config.edge_alpha_up if direction == "UP" else self.config.edge_alpha_down
                     floor = self.config.edge_floor_up if direction == "UP" else self.config.edge_floor_down
                     worst_price = float(metadata.get("limit_price") or expected_price)
                     quantity = float(metadata.get("shares_requested") or 0)
                     if quantity > 0:
                         worst_price += fee_for_fill(worst_price, quantity, tick.fee_schedule) / quantity
+                    trace.update(worst_price=round(worst_price, 5), required_prob=round(required_model_prob(worst_price, alpha, floor), 5))
                     if not has_edge(p, worst_price, alpha, floor):
                         raise ValueError("Entry edge disappeared at the submitted price cap")
         def persist_before_submit(metadata: dict) -> None:
+            mark("signed")
             validate_before_submit(metadata)
             self.state.pending_entry = {
                 "reason": "order_submission",
@@ -4535,7 +4602,9 @@ class SingleTrader:
             self.state.save()
             # Durability itself can be slow. The final decision must still be
             # fresh after the fsync/SQLite commit and immediately before POST.
+            mark("saved")
             validate_before_submit(metadata)
+            mark("before_post")
 
         raw_place_entry_order = place_entry_order
 
@@ -4574,6 +4643,7 @@ class SingleTrader:
                 )
 
         result = place_entry_order()
+        mark("result")
         # Update the shared CLOB taker-health flag from the (final) order result:
         # clear it on a successful fill, raise it on a taker-blocking failure so
         # the dry-run grid skips the same windows and stays matched with live.

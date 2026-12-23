@@ -50,7 +50,7 @@ def modern_feed(tmp_path, monkeypatch):
 def test_feed_uses_fresh_average_scalar_and_suppresses_stale_or_legacy_event(tmp_path, monkeypatch):
     feed, broker, event, _contract = modern_feed(tmp_path, monkeypatch)
     tick = feed.tick()
-    assert tick.prob_source == "twap_mc_scalar"
+    assert tick.prob_source == "twap_event"
     assert tick.prob_above == 0.9 and len(tick.entry_signals) == 1
     assert entry_inputs_valid(tick, now=tick.timestamp) == (True, "")
     stale = replace(event, event_id=event.event_id+"z",

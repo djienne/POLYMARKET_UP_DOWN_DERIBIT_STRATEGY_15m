@@ -29,7 +29,9 @@ LIVE_TICK_EVAL_HEADER = (
     "post_eval_raw_order_size_usd,post_eval_order_size_usd,"
     "post_eval_capital_before_entry,post_eval_order_id,post_eval_order_ambiguous,"
     "post_eval_token_id,post_eval_rechecked_price,post_eval_order_metadata,"
-    "up_ask_size,down_ask_size,book_age_s"
+    "up_ask_size,down_ask_size,book_age_s,"
+    "input_reason,prob_source,event_prob_up,spot_age_s,prob_age_s,event_id,"
+    "theta,rho,phi,ttm_s,forward"
 )
 
 MIRROR_SIGNAL_AUDIT_HEADER = (
@@ -637,6 +639,11 @@ class StateManager:
         up_ask_size: Optional[float] = None,
         down_ask_size: Optional[float] = None,
         book_age_s: Optional[float] = None,
+        input_reason: str = "",
+        prob_source: str = "",
+        spot_age_s: Optional[float] = None,
+        prob_age_s: Optional[float] = None,
+        probability_inputs: Optional[dict] = None,
     ) -> None:
         if self.config.paper_mode:
             return
@@ -644,6 +651,7 @@ class StateManager:
         if path is None:
             return
 
+        inputs = probability_inputs or {}
         row = [
             datetime.now(timezone.utc).isoformat(),
             market_id,
@@ -692,6 +700,14 @@ class StateManager:
             _csv_float(up_ask_size),
             _csv_float(down_ask_size),
             _csv_float(book_age_s),
+            input_reason,
+            prob_source,
+            _csv_float(inputs.get("event_prob_up")),
+            _csv_float(spot_age_s),
+            _csv_float(prob_age_s),
+            inputs.get("event_id") or "",
+            # 10 significant digits: theta is about 1e-6.
+            *("" if inputs.get(k) is None else f"{inputs[k]:.10g}" for k in ("theta", "rho", "phi", "ttm_s", "forward")),
         ]
         if path.exists() and path.stat().st_size > ROTATE_BYTES:
             rotate_compressed(path)

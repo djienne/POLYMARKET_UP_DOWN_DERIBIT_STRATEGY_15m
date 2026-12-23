@@ -1448,6 +1448,7 @@ def run_grid(args):
                 tick,
                 config,
                 diagnostics=grid_diagnostics,
+                mirror_instance_id=mirror_instance_id,
             ))
             grid_diag_logger.log_many(
                 grid_diagnostics,
@@ -2113,6 +2114,8 @@ def run_trader(args):
             else 2.0
         ),
     )
+    for trader in traders:
+        trader.refresh_probability = feed.refresh_probability
     start_status_background_refresh()
 
     # --- Run once mode ---
