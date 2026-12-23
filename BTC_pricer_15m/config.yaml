@@ -194,7 +194,7 @@ leaderboard_ipc:
   redis_maxlen: 1000
 
 grid:
-  experiment_id: "twap_v5_20260905"
+  experiment_id: "twap_v6_20261223"  # prices every tick on the newest BTC spot
   starting_capital: 1000.0
   order_size_pct: 0.05
   friction_pct: 0.0  # Market fees are explicit; no extra synthetic friction.
@@ -221,8 +221,8 @@ grid:
   hybrid_remote_inbox_enabled: true
   hybrid_local_worker_enabled: false
   hybrid_inbox_dir: "results/calibration_inbox_grid"
-  # Legacy terminal-price re-evaluation only. Current TWAP events use v5
-  # producer scalars and the two-second pricing/source-age entry guards.
+  # Price calc's surface again at the newest BTC spot on every tick (60 s average markets).
+  # Must equal live's. false = the number calc published, 1.2 s old instead of 0.6 s.
   local_prob_eval_enabled: true
   local_eval_event_max_age_s: 30.0
   local_eval_spot_max_age_s: 2.0
@@ -328,8 +328,8 @@ live:
   hybrid_local_worker_delay_min_seconds: 0.0
   hybrid_local_worker_delay_max_seconds: 0.0
   hybrid_inbox_dir: "results/calibration_inbox_live"
-  # Match the grid's legacy evaluation flags. Current TWAP entries use
-  # timestamped v5 scalars; independent loops still require freshness checks.
+  # Must equal the grid's: price calc's surface again at the newest BTC spot. Live does it
+  # once more right before an order is sent.
   local_prob_eval_enabled: true
   local_eval_event_max_age_s: 30.0
   local_eval_spot_max_age_s: 2.0

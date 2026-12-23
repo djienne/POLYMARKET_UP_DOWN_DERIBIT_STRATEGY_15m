@@ -92,7 +92,7 @@ Paper fills apply the market's V2 fee schedule at each price level. Live
 accounting uses actual execution amounts. Do not apply one historical global
 fee percentage or infer live fees from the paper estimate.
 
-The 1296-instance paper experiment is `twap_v5_20260905`. A legacy snapshot is
+The 1296-instance paper experiment is `twap_v6_20261223`. A legacy snapshot is
 rejected by its experiment identity. Archive old **paper** outputs deliberately
 before a new baseline; preserve live history and historical research evidence.
 Compare live with the parameter-matched mirror or `--live-shadow`, not the

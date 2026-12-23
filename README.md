@@ -7,7 +7,7 @@ dashboard.
 ## How it works
 
 Deribit option prices calibrate a Stochastic Volatility Inspired (SSVI) surface.
-A shared calculator uses Monte Carlo paths to estimate the probability that the
+A shared calculator solves an option-implied volatility model to estimate the probability that the
 trailing 60-second average BTC price exceeds the market's strike. Paper strategies
 and the live trader consume the same timestamped forecasts through Redis.
 

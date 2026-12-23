@@ -81,6 +81,12 @@ fixed-container model probability lines.
 - `results/15m_live_tick_eval.current*.csv[.gz]` is the only tick record, one row per live
   tick, compressed every 64 MB. The replay depends on it: keep it, and do not add a second
   log of the same prices.
+- "Taken in the replay but not live?": `BTC_pricer_15m/scripts/dev/why_missed.py --since DATE`
+  prints one line per market with what replay, paper and live did, and why. "NO REASON FOUND" is a logging bug.
+  The timing of a real entry is in `results/15m_mirror_signal_audit.csv`, stage `decision`.
+- Since experiment v6, grid and live price calc's surface again at the newest BTC spot on every tick
+  (`prob_source` = `twap_local`), and live once more right before it sends an order. The tick log keeps
+  calc's own number next to it (`event_prob_up`) and the surface, so both can be compared and recomputed.
 - An entry refused because its price or probability is over 2 s old is tried again on the
   next tick. Raising the 2 s limit measured worse.
 
@@ -92,7 +98,7 @@ oracle replication. Unknown contracts/fees and stale probabilities block entries
 Resolved token payouts determine expiry PnL; do not fabricate a final BTC price
 or use next-market strikes as settlement ground truth.
 
-The current grid has 1296 combinations and experiment `twap_v5_20260905`. Do not
+The current grid has 1296 combinations and experiment `twap_v6_20261223`. Do not
 mix legacy terminal-payoff results into it. Compare live with its exact parameter
 mirror or live-shadow; resolve the mirror from current config rather than a
 historical instance number. Entries are blocked in the first 120 and final 180 seconds.

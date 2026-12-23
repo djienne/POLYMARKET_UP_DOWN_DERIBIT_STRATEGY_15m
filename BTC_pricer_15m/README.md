@@ -13,8 +13,10 @@ spot observation. The current Chainlink 60-second-average forecast uses an
 SSVI-derived effective-volatility approximation. It is not an exact model of
 Chainlink sampling; closed-form terminal digitals and average-payoff Monte Carlo
 are different quantities.
-The average-payoff calculation uses 300,000 antithetic paths and a maximum
-five-second step, with uncertainty estimated from pair averages.
+With 180 s or more left the average payoff is solved directly (`twap_probability_above`,
+about 0.2 ms, no random noise). Closer to the end it is simulated with 300,000 antithetic
+paths and a maximum five-second step; entries are blocked there. Calc publishes the
+fitted surface, and grid and live price it again at the newest BTC spot on every tick.
 
 [`contracts.py`](scripts/trader/contracts.py) validates explicit resolution
 sources, condition/outcome-token identity and fee schedules. Unsupported metadata
@@ -41,7 +43,7 @@ slippage assumptions still require empirical validation.
 
 ## Experiment and results
 
-The current paper experiment is `twap_v5_20260905`: the configured alpha/floor/TP
+The current paper experiment is `twap_v6_20261223` (older ones are in `results/archives`): the configured alpha/floor/TP
 axes plus stop-loss values produce 1296 combinations. Old snapshots with another
 experiment identity are rejected. Preserve old paper outputs separately and start
 a deliberate new baseline; never reset live history for a grid migration.
