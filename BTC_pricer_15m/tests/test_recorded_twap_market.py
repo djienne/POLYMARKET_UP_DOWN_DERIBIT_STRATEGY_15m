@@ -46,8 +46,11 @@ def test_recorded_market_through_real_mc_feed_paper_and_resolved_persistence(tmp
     # declared in the fixture and is not an assertion about the old MC output.
     calculator = TerminalProbabilityCalculator(n_simulations=300_000, seed=351)
     result = calculator.terminal_probability_twap(params, spot, spot, barrier)
-    assert result.method == "ssvi_twap60_mc_approx"
+    assert result.method == "ssvi_twap60_solver"
     p_up = result.terminal_probability
+    averages = calculator.simulate_twap_prices_compact(params, spot, spot)
+    simulated, se = calculator._calculate_terminal_probability(averages, barrier, "up")
+    assert abs(p_up - simulated) < 4 * se + 6e-4
     payload = build_json_output(None, spot, barrier, "up", ttm, surface_mc_above=p_up,
         surface_mc_below=1-p_up, surface_params_at_ttm=params, surface_params_obj=surface)
     payload.update(payoff_kind=TWAP_PAYOFF, averaging_window_seconds=60, probability_evaluated_at=as_of.isoformat(), smile_forward=spot)

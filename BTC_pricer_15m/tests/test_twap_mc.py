@@ -7,7 +7,7 @@ from scipy.stats import norm
 
 from btc_pricer.constants import DAYS_PER_YEAR
 from btc_pricer.models.ssvi import SSVIParams
-from btc_pricer.models.terminal_probability import TerminalProbabilityCalculator
+from btc_pricer.models.terminal_probability import TerminalProbabilityCalculator, twap_probability_above
 
 YEAR_SECONDS = 86400.0 * DAYS_PER_YEAR
 
@@ -89,3 +89,31 @@ def test_numpy_integral_path_is_numerically_consistent(monkeypatch):
     samples = calc.simulate_twap_prices_compact(flat_params(h, sigma), spot, spot)
     expected = (spot * sigma) ** 2 * (h - 40) / YEAR_SECONDS
     assert samples.var() == pytest.approx(expected, rel=0.035)
+
+
+@pytest.mark.parametrize("horizon", [185.0, 840.0])
+@pytest.mark.parametrize("rho,eta", [(-0.107, 2.18), (-0.6, 4.0)])  # production 2026-12-23, and far steeper
+def test_solver_matches_monte_carlo(horizon, rho, eta):
+    ttm, spot = horizon / YEAR_SECONDS, 47_223.0
+    theta = 8.968e-4 * ttm / 2.42e-3
+    params = SSVIParams(theta=theta, rho=rho, phi=eta * theta ** -0.39, ttm=ttm)
+    calc = TerminalProbabilityCalculator(n_simulations=200_000, seed=11)
+    samples = calc.simulate_twap_prices_compact(params, spot, spot + 10)
+    previous = 1.0
+    for deviations in (-1.0, 0.0, 1.0, 2.0):
+        barrier = spot * math.exp(deviations * math.sqrt(theta))
+        expected, se = calc._calculate_terminal_probability(samples, barrier, "up")
+        solved = twap_probability_above(params, spot, spot + 10, barrier)
+        assert abs(solved - expected) < 4 * se + 6e-4
+        assert solved < previous
+        previous = solved
+
+
+def test_solver_leaves_the_last_three_minutes_to_monte_carlo():
+    calc = TerminalProbabilityCalculator(n_simulations=2_000, seed=1)
+    early = calc.terminal_probability_twap(flat_params(181.0), 80_000, 80_000, 80_010)
+    late = calc.terminal_probability_twap(flat_params(179.0), 80_000, 80_000, 80_010)
+    down = calc.terminal_probability_twap(flat_params(181.0), 80_000, 80_000, 80_010, "down")
+    assert (early.method, late.method) == ("ssvi_twap60_solver", "ssvi_twap60_mc_approx")
+    assert early.terminal_probability + down.terminal_probability == pytest.approx(1.0)
+    assert twap_probability_above(flat_params(), float("nan"), 80_000, 80_000) is None

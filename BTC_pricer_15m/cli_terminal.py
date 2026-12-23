@@ -1084,7 +1084,7 @@ def run_terminal(
 
         terminal_return_quantiles = None
         if surface_params_at_ttm is not None and run_mc:
-            logger.info(f"Running SSVI Surface Local Vol MC for target ${target:,.0f}...")
+            logger.info(f"Running SSVI Surface Local Vol probability for target ${target:,.0f}...")
             _t0 = _time.time()
             if twap_payoff:
                 ssvi_result = calculator.terminal_probability_twap(
@@ -1097,7 +1097,7 @@ def run_terminal(
                     surface_params_at_ttm, spot_price, forward, target, directions[target]
                 )
             _mc_elapsed = _time.time() - _t0
-            logger.info(f"SSVI Surface MC completed in {_mc_elapsed:.1f}s")
+            logger.info(f"SSVI Surface {ssvi_result.method} completed in {_mc_elapsed:.4f}s")
 
             # Export the MC terminal-return distribution so consumers can
             # re-evaluate the digital at a moved spot without waiting for the
@@ -1239,7 +1239,8 @@ def run_terminal(
             json_output["averaging_window_seconds"] = 60 if twap_payoff else 0
             json_output["probability_evaluated_at"] = probability_evaluated_at.isoformat()
             if twap_payoff:
-                json_output["probability_source_label"] = "SSVI 60s average MC (approximate)"
+                solved = ssvi_result is not None and ssvi_result.method == "ssvi_twap60_solver"
+                json_output["probability_source_label"] = f"SSVI 60s average {'solver' if solved else 'MC'} (approximate)"
                 json_output["model_assumption"] = "continuous arithmetic trailing average; Chainlink measurement details are not reproduced"
 
     if args.output and json_output:

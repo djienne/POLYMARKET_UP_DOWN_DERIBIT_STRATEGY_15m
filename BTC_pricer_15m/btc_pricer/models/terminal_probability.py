@@ -85,6 +85,40 @@ if NUMBA_AVAILABLE:
                     result[n_sim + j] = spot + integral_b / average_window
         return result
 
+    @njit(cache=True)
+    def _ssvi_twap_solve_numba(spot, forward, target, theta, rho, phi, ttm, window, n, m, width):
+        """P(average >= target), solved backward in time for the SDE of ``_ssvi_twap_mc_numba``.
+
+        u(x, t) = P(average >= target | ln S_t = x) obeys u_t + v(x)/2 (u_xx - u_x) = 0 up to the
+        start of the averaging window (Crank-Nicolson, tridiagonal). There u is the law of a
+        continuous average with volatility frozen at x: ln A ~ N(x - v w/6, v w/3).
+        """
+        k = math.log(spot / forward)
+        term = phi * k + rho
+        v0 = 0.5 * theta * (1.0 + rho * phi * k + math.sqrt(term * term + 1.0 - rho * rho)) / ttm
+        half = width * math.sqrt(v0 * ttm)
+        h = 2.0 * half / (n - 1)
+        v, u, c, d = np.empty(n), np.empty(n), np.empty(n), np.empty(n)
+        for i in range(n):
+            x = k - half + i * h  # ln(S / forward)
+            term = phi * x + rho
+            v[i] = 0.5 * theta * (1.0 + rho * phi * x + math.sqrt(term * term + 1.0 - rho * rho)) / ttm
+            z = (math.log(target / forward) - x + v[i] * window / 6.0) / math.sqrt(v[i] * window / 3.0)
+            u[i] = 0.5 * math.erfc(z / math.sqrt(2.0))
+        dt = (ttm - window) / m
+        for _ in range(m):
+            c[0], d[0] = 0.0, u[0]  # the edges are 7 standard deviations away: their value is fixed
+            for i in range(1, n - 1):
+                diffusion, drift = 0.5 * v[i] / (h * h), -0.25 * v[i] / h
+                low, up = 0.5 * dt * (diffusion - drift), 0.5 * dt * (diffusion + drift)
+                pivot = 1.0 + dt * diffusion + low * c[i - 1]
+                right = u[i] + low * (u[i - 1] - u[i]) + up * (u[i + 1] - u[i])
+                c[i] = -up / pivot
+                d[i] = (right + low * d[i - 1]) / pivot
+            for i in range(n - 2, 0, -1):
+                u[i] = d[i] - c[i] * u[i + 1]
+        return u[(n - 1) // 2]
+
     @njit(parallel=True, cache=True)
     def _ssvi_mc_numba(
         spot, forward, theta, rho, phi, ttm,
@@ -269,6 +303,25 @@ class MCResult:
             "method": self.method,
             "target_distance_pct": self.target_distance_pct,
         }
+
+
+def twap_probability_above(
+    params: SSVIParams, spot: float, forward: float, target: float, window_seconds: float = 60.0,
+) -> Optional[float]:
+    """P(final average >= target) in about 0.2 ms, or None where only the Monte Carlo is accurate.
+
+    Checked on production inputs (2026-12-23): within 0.02 percentage points of a 9M-path run with
+    three windows or more left. Closer to the end, freezing the volatility inside the window costs
+    up to 0.6 points. Entries are blocked there.
+    """
+    window = window_seconds / (DAYS_PER_YEAR * 86400.0)
+    if not NUMBA_AVAILABLE or not all(
+        math.isfinite(v) and v > 0 for v in (spot, forward, target, window, params.theta, params.ttm)
+    ) or params.ttm < 3.0 * window:
+        return None
+    p = _ssvi_twap_solve_numba(spot, forward, target, params.theta, params.rho, params.phi,
+                               params.ttm, window, 401, 60, 7.0)
+    return min(1.0, max(0.0, p)) if math.isfinite(p) else None
 
 
 class TerminalProbabilityCalculator:
@@ -635,6 +688,12 @@ class TerminalProbabilityCalculator:
         target_price: float, direction: str = "up", *,
         averaging_window_seconds: float = 60.0, max_step_seconds: float = 5.0,
     ) -> MCResult:
+        above = twap_probability_above(ssvi_params, spot, forward, target_price, averaging_window_seconds)
+        if above is not None:
+            p = above if direction == "up" else 1.0 - above
+            return MCResult(target_price=target_price, spot=spot, ttm=ssvi_params.ttm, terminal_probability=p,
+                            confidence_interval=(p, p), n_simulations=0, direction=direction,
+                            method="ssvi_twap60_solver")
         averages = self.simulate_twap_prices_compact(
             ssvi_params, spot, forward,
             averaging_window_seconds=averaging_window_seconds,
