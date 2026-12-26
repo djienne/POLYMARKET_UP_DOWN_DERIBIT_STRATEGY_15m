@@ -94,7 +94,7 @@ def main():
     _ret, price = replay.simulate(start, end, np.array([won[m] for m in mk]), col("ts") - col("mk"), col("rem"), col("p"), col("ua"), col("da"), a.ok.to_numpy(),
                                   *(float(rule[k]) for k in ("edge_alpha_up", "edge_alpha_down", "edge_floor_up", "edge_floor_down", "tp_percentage", "stop_loss_pct",
                                                              "no_trade_first_seconds", "no_trade_last_seconds", "max_entry_price")), 0.05, 0.0,
-                                  float(c["grid"]["grid_entry_confirm_seconds"]), float(c["grid"]["paper_delayed_book_slippage"]))
+                                  float(c["grid"]["grid_entry_confirm_seconds"]), float(c["grid"]["paper_delayed_book_slippage"]), 1.4)
     replayed = {int(m): p for m, p in zip(mk, price) if not np.isnan(p)}; usable = a.groupby("mk").ok.mean().to_dict()
     lines = table(replayed, paper(results, mirror, since.timestamp()), live(results, since.timestamp()),
                   lambda m: f"no entry by its rule ({usable[m]:.0%} of ticks usable)" if m in usable else "market not settled or not recorded")

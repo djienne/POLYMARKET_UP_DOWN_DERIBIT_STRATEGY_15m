@@ -212,6 +212,9 @@ grid:
   # re-pricing on the finalize tick loses the edge. The mirror ENTRY is published
   # only after this commit, so live cannot discover an outage for this entry
   # during the hold; it adds >= 4 s between the grid's decision and live's order.
+  # Every instance but the one live copies then waits for a second look >= 1.4 s
+  # later, as live does before its order (trader.py SECOND_LOOK_SECONDS; paper
+  # trades before 2026-12-26 17:29 UTC did not, about 15% of them would fail it).
   # 0 = instant commit (legacy).
   grid_entry_confirm_seconds: 4.0
   settlement_wait_seconds: 20

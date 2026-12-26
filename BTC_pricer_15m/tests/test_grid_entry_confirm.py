@@ -241,3 +241,38 @@ def test_staged_entry_not_persisted(tmp_path):
 def test_grid_entry_confirm_seconds_rejects_negative():
     with pytest.raises(ValueError):
         GridConfig(grid_entry_confirm_seconds=-1.0)
+
+
+# ── second look: every instance but the one live copies ──────────────────────
+def _passed_first_look(tmp_path):
+    inst = _instance(_config(tmp_path))
+    inst.second_look = True
+    inst.on_tick(_entry_tick(ts=T0))
+    assert inst.on_tick(_entry_tick(ts=T0 + timedelta(seconds=5))) == []
+    assert inst.staged_entry.passed_at == T0 + timedelta(seconds=5) and inst.capital == 1000.0
+    return inst
+
+
+def test_second_look_books_a_trade_that_still_holds(tmp_path):
+    inst = _passed_first_look(tmp_path)
+    assert inst.on_tick(_entry_tick(ts=T0 + timedelta(seconds=6))) == []  # live's order is not there yet
+    (event,) = inst.on_tick(_entry_tick(ts=T0 + timedelta(seconds=6.5), ask=0.48))
+    assert event.event == "ENTRY" and event.entry_price == pytest.approx(0.50)  # the worst price seen
+    assert inst.staged_entry is None and inst.position.opened_at == T0 + timedelta(seconds=6.5)
+
+
+def test_second_look_drops_a_trade_live_would_refuse(tmp_path):
+    """2026-12-25 22:03: a one-second price spike passed the hold and was gone when live looked."""
+    inst, diags = _passed_first_look(tmp_path), []
+    faded = replace(_entry_tick(ts=T0 + timedelta(seconds=7)), prob_above=0.45, prob_below=0.55)
+    assert inst.on_tick(faded, diagnostics=diags) == []
+    assert inst.staged_entry is None and inst.position is None and inst.capital == 1000.0
+    assert [d.rejection_reason for d in diags] == ["edge_lost_after_vwap"]
+    inst.on_tick(_entry_tick(ts=T0 + timedelta(seconds=8)))
+    assert inst.staged_entry is None  # no second try in this market
+
+
+def test_second_look_gives_up_like_live(tmp_path):
+    inst, diags = _passed_first_look(tmp_path), []
+    assert inst.on_tick(_entry_tick(ts=T0 + timedelta(seconds=21)), diagnostics=diags) == []
+    assert inst.staged_entry is None and diags[0].rejection_reason == "second_look_too_late"

@@ -1350,6 +1350,9 @@ def run_grid(args):
             log.warning("Could not start mirror ack reader (auto-amend disabled): %s", exc)
             mirror_ack_reader = None
 
+    for inst in instances:
+        inst.second_look = inst.id != mirror_instance_id
+
     markets_resolved = try_recover(instances)
     if markets_resolved == 0:
         print(f"Starting capital per instance: ${config.starting_capital:,.2f}")

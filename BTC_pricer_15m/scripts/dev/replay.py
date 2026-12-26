@@ -17,6 +17,7 @@ Each rule below fixed a result that was wrong at first (2026-12-23):
   $8 typically and up to $350, so the logged probability is moved to the exact target.
 * Paper enters only if the edge survives a price 2 cents worse, and live follows paper. Without
   that filter the replay counted twice the entries (checked against paper, 2026-12-23).
+* Live looks again just before its order; an entry that fails there is lost (`--look`, 2026-12-26).
 * Inputs older than 3 s are skipped, as the bot does. Counting them made the 15m rule look
   like -10% per trade instead of -2%.
 """
@@ -125,10 +126,11 @@ def edge(p, price, rate, alpha, floor):
 
 
 @nb.njit
-def simulate(start, end, won, ts, rem, p, ua, da, ok, au, ad, fu, fd, tp, sl, first, last, cap, rate, slip, hold, margin):
+def simulate(start, end, won, ts, rem, p, ua, da, ok, au, ad, fu, fd, tp, sl, first, last, cap, rate, slip, hold, margin, look):
     """One entry per market: signal, wait `hold` s, re-check, pay the worst price seen plus the fee.
 
-    `margin`: paper enters only if the edge survives a price this much worse, and live follows paper."""
+    `margin`: paper enters only if the edge survives a price this much worse, and live follows paper.
+    `look`: s until live checks again with fresh inputs (it gives up after 15 s); 0 = no second look."""
     n = len(start); ret = np.full(n, np.nan); price = np.full(n, np.nan)
     for m in range(n):
         i, b = start[m], end[m]
@@ -146,8 +148,12 @@ def simulate(start, end, won, ts, rem, p, ua, da, ok, au, ad, fu, fd, tp, sl, fi
             if np.isnan(A[j]) or np.isnan(A[j + 1]) or not ok[j]: i = j + 1; continue
             fill = max(A[i], A[j], A[j + 1]) + slip; cost = fill * (1 + rate * (1 - fill))
             if A[j] > cap or fill > cap + 0.02 or not edge(p[j] if side == 1 else 1 - p[j], fill + margin, rate, alpha, floor): i = j + 1; continue
+            k = j + 1
+            if look > 0:
+                while k < b and (ts[k] - ts[j] < look or not ok[k] or np.isnan(A[k])): k += 1
+                if k >= b or ts[k] - ts[j] > 15 or A[k] > cap or not edge(p[k] if side == 1 else 1 - p[k], A[k] + margin, rate, alpha, floor): break
             out = won[m] if side == 1 else 1 - won[m]
-            for q in range(j + 2, b):
+            for q in range(k + 1, b):
                 bid = 1 - other[q]
                 if np.isnan(bid): continue
                 if tp > 0 and bid >= min(fill * (1 + tp), 0.99): out = min(fill * (1 + tp), 0.99); break  # resting sell, no fee
@@ -174,14 +180,14 @@ def main():
     for name, key in (("alpha-up", "edge_alpha_up"), ("alpha-down", "edge_alpha_down"), ("floor-up", "edge_floor_up"), ("floor-down", "edge_floor_down"), ("tp", "tp_percentage"), ("sl", "stop_loss_pct"),
                       ("cap", "max_entry_price"), ("first", "no_trade_first_seconds"), ("last", "no_trade_last_seconds")):
         add(f"--{name}", type=float, default=float(live[key]))
-    add("--fee", type=float, default=0.05); add("--slip", type=float, default=0.0); add("--hold", type=float, default=4.0); add("--margin", type=float, default=float(grid["paper_delayed_book_slippage"])); add("--workers", type=int, default=2)
+    add("--fee", type=float, default=0.05); add("--slip", type=float, default=0.0); add("--hold", type=float, default=4.0); add("--margin", type=float, default=float(grid["paper_delayed_book_slippage"])); add("--look", type=float, default=1.4); add("--workers", type=int, default=2)
     o = o.parse_args()
     a, won = load(pd.Timestamp(o.since, tz="UTC"), o.workers)
     mk, start = np.unique(a.mk.to_numpy(np.int64), return_index=True); end = np.append(start[1:], len(a))
     w = np.array([won[m] for m in mk]); col = lambda c: a[c].to_numpy(float)
     print(f"{TAG}: {len(a):,} ticks, {len(mk):,} markets, {a.ok.mean():.0%} of ticks usable")
     run = lambda tp, sl: simulate(start, end, w, a.ts.to_numpy() - a.mk.to_numpy(), col("rem"), col("p"), col("ua"), col("da"), a.ok.to_numpy(),
-                                  o.alpha_up, o.alpha_down, o.floor_up, o.floor_down, tp, sl, o.first, o.last, o.cap, o.fee, o.slip, o.hold, o.margin)
+                                  o.alpha_up, o.alpha_down, o.floor_up, o.floor_down, tp, sl, o.first, o.last, o.cap, o.fee, o.slip, o.hold, o.margin, o.look)
     ret, price = run(o.tp, o.sl); month = pd.to_datetime(mk, unit="s").strftime("%Y-%m")
     for m in sorted(set(month)): report(m, ret[month == m], price[month == m], mk[month == m])
     report("all", ret, price, mk); report("held to payout", *run(0.0, 0.0), mk)

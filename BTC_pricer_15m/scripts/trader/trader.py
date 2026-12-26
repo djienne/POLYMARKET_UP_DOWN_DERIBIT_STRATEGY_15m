@@ -107,6 +107,13 @@ class _EntryPlan:
     fee_usd: float = 0.0
 
 
+# Live checks the odds and the price once more 1.4 to 3 s after paper's decision, just before its
+# order, and gives up after 15 s without usable inputs (measured 2026-12-25; config
+# mirror_signal_entry_max_consumption_age_seconds). 15% of paper trades failed that check.
+SECOND_LOOK_SECONDS = 1.4
+SECOND_LOOK_GIVE_UP_SECONDS = 15.0
+
+
 @dataclass
 class StagedEntry:
     """An entry decision held for ``grid_entry_confirm_seconds`` before commit.
@@ -126,6 +133,7 @@ class StagedEntry:
     staged_at: datetime
     plan: _EntryPlan
     signal: Optional[dict] = None
+    passed_at: Optional[datetime] = None  # passed the hold, waits for its second look
 
 
 @dataclass
@@ -174,6 +182,10 @@ class PaperInstance:
     # StagedEntry). Never persisted: discarded on restart, cleared on market
     # rollover, and dropped if a CLOB taker outage is discovered during the hold.
     staged_entry: Optional[StagedEntry] = None
+
+    # Book an entry only if it passes again when live would send its order. Off for the
+    # instance live copies: its signal must leave at once, and live's own answer decides.
+    second_look: bool = False
 
     def __post_init__(self):
         if self.capital == 0.0:
@@ -1066,6 +1078,14 @@ class PaperInstance:
         elapsed = (self._decision_time(tick) - staged.staged_at).total_seconds()
         if elapsed < confirm:
             return None
+        second = staged.passed_at is not None
+        if second:
+            waited = (self._decision_time(tick) - staged.passed_at).total_seconds()
+            if waited < SECOND_LOOK_SECONDS:
+                return None
+            self.last_entered_market_id = tick.market_id  # one try per market, as after a refusal by live
+            if waited > SECOND_LOOK_GIVE_UP_SECONDS:
+                return self._drop_staged(tick, "second_look_too_late", diagnostics, waited_seconds=f"{waited:.3f}")
 
         # 3. CLOB taker outage discovered during the hold (live trader's verdict).
         if getattr(cfg, "clob_health_gate_enabled", True):
@@ -1125,7 +1145,8 @@ class PaperInstance:
         # consume the live finalize-tick depth for the order budget.
         chosen = max((staged.plan, finalize_plan), key=lambda plan: plan.cost_basis / plan.shares)
         chosen_unit_cost = chosen.cost_basis / chosen.shares if chosen.fee_schedule is not None else chosen.entry_price
-        if not has_edge(model_prob_for_finalize, chosen_unit_cost, chosen.alpha, chosen.floor):
+        # The second look asks for an edge at the new price only, as live does; paper still pays the worst one.
+        if not second and not has_edge(model_prob_for_finalize, chosen_unit_cost, chosen.alpha, chosen.floor):
             return self._drop_staged(
                 tick, "staged_edge_lost_at_selected_price", diagnostics,
                 model_prob=model_prob_for_finalize, selected_price=chosen.entry_price,
@@ -1133,6 +1154,9 @@ class PaperInstance:
             )
         if chosen.cost_basis > self.capital + 1e-9:
             return self._drop_staged(tick, "staged_cost_exceeds_capital", diagnostics)
+        if self.second_look and not second:
+            staged.plan, staged.passed_at = chosen, self._decision_time(tick)
+            return None
         chosen = replace(chosen, model_prob=model_prob_for_finalize, poly_prob=poly_prob)
         self.staged_entry = None
         return self._commit_entry_plan(
