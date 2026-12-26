@@ -261,6 +261,14 @@ def test_second_look_books_a_trade_that_still_holds(tmp_path):
     assert inst.staged_entry is None and inst.position.opened_at == T0 + timedelta(seconds=6.5)
 
 
+def test_second_look_reads_the_book_once_like_live(tmp_path):
+    """2026-12-26 18:36: refused for the price one second later, which live does not wait for."""
+    inst = _passed_first_look(tmp_path)
+    jumped = replace(_entry_tick(ts=T0 + timedelta(seconds=7)), up_order_book_delayed=_book(0.90, 0.92, ask_size=500))
+    (event,) = inst.on_tick(jumped)
+    assert event.event == "ENTRY" and event.entry_price == pytest.approx(0.50 + inst.shared_config.paper_delayed_book_slippage)
+
+
 def test_second_look_drops_a_trade_live_would_refuse(tmp_path):
     """2026-12-25 22:03: a one-second price spike passed the hold and was gone when live looked."""
     inst, diags = _passed_first_look(tmp_path), []

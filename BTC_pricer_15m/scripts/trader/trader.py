@@ -18,7 +18,7 @@ from btc_pricer.edge import has_edge
 
 from scripts.trader.config import GridConfig, InstanceParams
 from scripts.trader.contracts import entry_inputs_valid, fee_for_fill, fee_schedule_valid, payout_for_position
-from scripts.trader.data_feed import TickData
+from scripts.trader.data_feed import TickData, _apply_book_slippage
 from scripts.trader.grid_diagnostics import GridEntryDiagnostic
 from scripts.trader.order_book import MutableOrderBook, OrderBookClient, OrderBookSnapshot
 from scripts.trader.paper_fills import buy_with_fees as _simulate_buy_with_fees, sell_fee_by_level as _sell_fee_by_level
@@ -1119,6 +1119,8 @@ class PaperInstance:
             current_book = down_order_book
             delayed_book = down_order_book_delayed or down_order_book
             poly_prob = tick.poly_prob_down
+        if second and current_book is not None:  # live reads the book once and caps its order this much higher
+            delayed_book = MutableOrderBook.from_snapshot(_apply_book_slippage(current_book, cfg.paper_delayed_book_slippage))
 
         # Every source must supply a valid current probability; never resurrect
         # the stage-time probability when fresh evaluation fails or equals zero.
