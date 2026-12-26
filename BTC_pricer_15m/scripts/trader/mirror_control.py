@@ -580,25 +580,27 @@ def ack_is_unplaceable_rejection(ack: dict) -> bool:
 class RedisMirrorAckReader:
     """Thin reader of new mirror ack messages for the grid's auto-amend hook.
 
-    Starts at ``$`` so it only sees acks produced after the grid connects, and
-    advances its cursor as it reads. Best-effort; the grid wraps ``read_new`` in
-    a try/except so a Redis hiccup never breaks the tick loop.
+    Starts after the newest ack found by the first ``read_new``, and advances its
+    cursor as it reads. Not at ``$``: without blocking, that means "newer than this
+    very call" and never returns anything (no entry was voided until 2026-12-26).
+    Best-effort; the grid wraps ``read_new`` in a try/except so a Redis hiccup
+    never breaks the tick loop.
     """
 
     def __init__(self, *, redis_url: str, ack_stream: str = "trade.mirror.acks") -> None:
         self.stream = ack_stream
         self._client = _redis_from_url(redis_url)
-        self._last_id = "$"
+        self._last_id: Optional[str] = None
 
     @staticmethod
     def _decode(value: object) -> str:
         return value.decode("utf-8") if isinstance(value, bytes) else str(value)
 
-    def read_new(self, *, count: int = 200, block_ms: Optional[int] = None) -> list[dict]:
-        kwargs: dict[str, int] = {"count": count}
-        if block_ms is not None:
-            kwargs["block"] = block_ms
-        response = self._client.xread({self.stream: self._last_id}, **kwargs)
+    def read_new(self, *, count: int = 200) -> list[dict]:
+        if self._last_id is None:
+            newest = self._client.xrevrange(self.stream, count=1)
+            self._last_id = self._decode(newest[0][0]) if newest else "0-0"
+        response = self._client.xread({self.stream: self._last_id}, count=count)
         out: list[dict] = []
         for _stream_name, messages in response or []:
             for message_id, fields in messages:

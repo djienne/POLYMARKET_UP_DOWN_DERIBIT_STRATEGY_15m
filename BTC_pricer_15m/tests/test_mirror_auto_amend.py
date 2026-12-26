@@ -7,7 +7,8 @@ import pytest
 
 from scripts.trader.config import GridConfig, InstanceParams
 from scripts.trader.main import void_open_entry
-from scripts.trader.mirror_control import ack_is_unplaceable_rejection
+from scripts.trader import mirror_control
+from scripts.trader.mirror_control import RedisMirrorAckReader, ack_is_unplaceable_rejection
 from scripts.trader.position import Direction, MicroPosition
 from scripts.trader.trader import PaperInstance
 
@@ -31,6 +32,30 @@ def _open_position(inst: PaperInstance, market_id: str, *, cost_basis: float = 5
         market_id=market_id, peak_price=0.56, reference_price=83000.0,
     )
     inst.capital = inst.capital - cost_basis  # mirror _commit_entry_plan debit
+
+
+# ── ack reader ───────────────────────────────────────────────────────────────
+@pytest.mark.parametrize("old", [[], [(b"1-0", {b"reason": b"old"})]])
+def test_reader_sees_an_ack_written_between_two_ticks(monkeypatch, old):
+    class Redis:
+        """As the real one: a non-blocking read after "$" never returns anything."""
+        rows = list(old)
+
+        def xrevrange(self, _stream, count):
+            return self.rows[::-1][:count]
+
+        def xread(self, streams, count):
+            (name, last), = streams.items()
+            new = [] if last == "$" else [r for r in self.rows if int(r[0].split(b"-")[0]) > int(last.split("-")[0])]
+            return [(name, new[:count])] if new else []
+
+    redis = Redis()
+    monkeypatch.setattr(mirror_control, "_redis_from_url", lambda _url: redis)
+    reader = RedisMirrorAckReader(redis_url="redis://test")
+    assert reader.read_new() == []  # only acks from now on
+    redis.rows.append((b"2-0", {b"reason": b"entry_failed:order_failed"}))
+    assert reader.read_new() == [{"reason": "entry_failed:order_failed"}]
+    assert reader.read_new() == []
 
 
 # ── ack predicate ────────────────────────────────────────────────────────────
